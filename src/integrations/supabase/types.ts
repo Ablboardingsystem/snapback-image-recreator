@@ -1,0 +1,927 @@
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+export type Database = {
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: "17.1"
+  }
+  public: {
+    Tables: {
+      audit_logs: {
+        Row: {
+          action: string
+          created_at: string
+          entity_id: string | null
+          entity_type: string
+          id: string
+          new_data: Json | null
+          old_data: Json | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          created_at?: string
+          entity_id?: string | null
+          entity_type: string
+          id?: string
+          new_data?: Json | null
+          old_data?: Json | null
+          user_id?: string | null
+        }
+        Update: {
+          action?: string
+          created_at?: string
+          entity_id?: string | null
+          entity_type?: string
+          id?: string
+          new_data?: Json | null
+          old_data?: Json | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      billing_items: {
+        Row: {
+          amount: number
+          billing_record_id: string
+          created_at: string
+          description: string
+          id: string
+          item_type: string
+          meter_reading_id: string | null
+          quantity: number
+          unit_price: number
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: number
+          billing_record_id: string
+          created_at?: string
+          description?: string
+          id?: string
+          item_type: string
+          meter_reading_id?: string | null
+          quantity?: number
+          unit_price?: number
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          billing_record_id?: string
+          created_at?: string
+          description?: string
+          id?: string
+          item_type?: string
+          meter_reading_id?: string | null
+          quantity?: number
+          unit_price?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "billing_items_billing_record_id_fkey"
+            columns: ["billing_record_id"]
+            isOneToOne: false
+            referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "billing_items_meter_reading_id_fkey"
+            columns: ["meter_reading_id"]
+            isOneToOne: false
+            referencedRelation: "meter_readings"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      billing_records: {
+        Row: {
+          amount_paid: number
+          assignment_id: string | null
+          balance: number | null
+          bill_number: string
+          billing_period: string
+          created_at: string
+          due_date: string | null
+          electricity_amount: number
+          id: string
+          notes: string
+          other_amount: number
+          previous_balance: number
+          rent_amount: number
+          renter_id: string
+          room_id: string
+          status: string
+          total_amount: number
+          updated_at: string
+          water_amount: number
+        }
+        ComputedFields: never
+        Insert: {
+          amount_paid?: number
+          assignment_id?: string | null
+          balance?: never
+          bill_number: string
+          billing_period: string
+          created_at?: string
+          due_date?: string | null
+          electricity_amount?: number
+          id?: string
+          notes?: string
+          other_amount?: number
+          previous_balance?: number
+          rent_amount?: number
+          renter_id: string
+          room_id: string
+          status?: string
+          total_amount?: number
+          updated_at?: string
+          water_amount?: number
+        }
+        Update: {
+          amount_paid?: number
+          assignment_id?: string | null
+          balance?: never
+          bill_number?: string
+          billing_period?: string
+          created_at?: string
+          due_date?: string | null
+          electricity_amount?: number
+          id?: string
+          notes?: string
+          other_amount?: number
+          previous_balance?: number
+          rent_amount?: number
+          renter_id?: string
+          room_id?: string
+          status?: string
+          total_amount?: number
+          updated_at?: string
+          water_amount?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "billing_records_assignment_id_fkey"
+            columns: ["assignment_id"]
+            isOneToOne: false
+            referencedRelation: "room_assignments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "billing_records_renter_id_fkey"
+            columns: ["renter_id"]
+            isOneToOne: false
+            referencedRelation: "renters"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "billing_records_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      electricity_meters: {
+        Row: {
+          created_at: string
+          id: string
+          is_active: boolean
+          meter_number: string
+          notes: string
+          room_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          is_active?: boolean
+          meter_number: string
+          notes?: string
+          room_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          is_active?: boolean
+          meter_number?: string
+          notes?: string
+          room_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "electricity_meters_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: true
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      meter_readings: {
+        Row: {
+          amount: number
+          billing_period: string
+          consumption_kwh: number | null
+          created_at: string
+          current_reading: number
+          id: string
+          meter_id: string
+          notes: string
+          previous_reading: number
+          rate_per_kwh: number
+          reading_date: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: number
+          billing_period: string
+          consumption_kwh?: never
+          created_at?: string
+          current_reading: number
+          id?: string
+          meter_id: string
+          notes?: string
+          previous_reading: number
+          rate_per_kwh: number
+          reading_date: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          billing_period?: string
+          consumption_kwh?: never
+          created_at?: string
+          current_reading?: number
+          id?: string
+          meter_id?: string
+          notes?: string
+          previous_reading?: number
+          rate_per_kwh?: number
+          reading_date?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "meter_readings_meter_id_fkey"
+            columns: ["meter_id"]
+            isOneToOne: false
+            referencedRelation: "electricity_meters"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      notification_logs: {
+        Row: {
+          billing_record_id: string | null
+          channel: string
+          created_at: string
+          error: string | null
+          id: string
+          is_read: boolean
+          message: string
+          notification_type: string
+          renter_id: string | null
+          sent_at: string | null
+          status: string
+          subject: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          billing_record_id?: string | null
+          channel?: string
+          created_at?: string
+          error?: string | null
+          id?: string
+          is_read?: boolean
+          message?: string
+          notification_type?: string
+          renter_id?: string | null
+          sent_at?: string | null
+          status?: string
+          subject?: string
+          updated_at?: string
+        }
+        Update: {
+          billing_record_id?: string | null
+          channel?: string
+          created_at?: string
+          error?: string | null
+          id?: string
+          is_read?: boolean
+          message?: string
+          notification_type?: string
+          renter_id?: string | null
+          sent_at?: string | null
+          status?: string
+          subject?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "notification_logs_billing_record_id_fkey"
+            columns: ["billing_record_id"]
+            isOneToOne: false
+            referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "notification_logs_renter_id_fkey"
+            columns: ["renter_id"]
+            isOneToOne: false
+            referencedRelation: "renters"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      payments: {
+        Row: {
+          amount: number
+          billing_record_id: string
+          created_at: string
+          id: string
+          method: string
+          notes: string
+          payment_date: string
+          received_by: string | null
+          reference_number: string
+          renter_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          billing_record_id: string
+          created_at?: string
+          id?: string
+          method?: string
+          notes?: string
+          payment_date?: string
+          received_by?: string | null
+          reference_number?: string
+          renter_id: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          billing_record_id?: string
+          created_at?: string
+          id?: string
+          method?: string
+          notes?: string
+          payment_date?: string
+          received_by?: string | null
+          reference_number?: string
+          renter_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payments_billing_record_id_fkey"
+            columns: ["billing_record_id"]
+            isOneToOne: false
+            referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payments_received_by_fkey"
+            columns: ["received_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payments_renter_id_fkey"
+            columns: ["renter_id"]
+            isOneToOne: false
+            referencedRelation: "renters"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      profiles: {
+        Row: {
+          created_at: string
+          email: string
+          full_name: string
+          id: string
+          mobile: string
+          theme: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          email?: string
+          full_name?: string
+          id: string
+          mobile?: string
+          theme?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          email?: string
+          full_name?: string
+          id?: string
+          mobile?: string
+          theme?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      receipts: {
+        Row: {
+          amount: number
+          billing_record_id: string
+          created_at: string
+          id: string
+          is_void: boolean
+          issued_at: string
+          payment_id: string
+          receipt_number: string
+          renter_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          billing_record_id: string
+          created_at?: string
+          id?: string
+          is_void?: boolean
+          issued_at?: string
+          payment_id: string
+          receipt_number: string
+          renter_id: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          billing_record_id?: string
+          created_at?: string
+          id?: string
+          is_void?: boolean
+          issued_at?: string
+          payment_id?: string
+          receipt_number?: string
+          renter_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "receipts_billing_record_id_fkey"
+            columns: ["billing_record_id"]
+            isOneToOne: false
+            referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "receipts_payment_id_fkey"
+            columns: ["payment_id"]
+            isOneToOne: true
+            referencedRelation: "payments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "receipts_renter_id_fkey"
+            columns: ["renter_id"]
+            isOneToOne: false
+            referencedRelation: "renters"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      renters: {
+        Row: {
+          created_at: string
+          email: string
+          emergency_contact_mobile: string
+          emergency_contact_name: string
+          full_name: string
+          home_address: string
+          id: string
+          id_number: string
+          id_type: string
+          mobile: string
+          notes: string
+          status: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          email?: string
+          emergency_contact_mobile?: string
+          emergency_contact_name?: string
+          full_name: string
+          home_address?: string
+          id?: string
+          id_number?: string
+          id_type?: string
+          mobile?: string
+          notes?: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          email?: string
+          emergency_contact_mobile?: string
+          emergency_contact_name?: string
+          full_name?: string
+          home_address?: string
+          id?: string
+          id_number?: string
+          id_type?: string
+          mobile?: string
+          notes?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      room_assignments: {
+        Row: {
+          created_at: string
+          deposit_amount: number
+          end_date: string | null
+          id: string
+          monthly_rent: number
+          notes: string
+          renter_id: string
+          room_id: string
+          start_date: string
+          status: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          deposit_amount?: number
+          end_date?: string | null
+          id?: string
+          monthly_rent?: number
+          notes?: string
+          renter_id: string
+          room_id: string
+          start_date?: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          deposit_amount?: number
+          end_date?: string | null
+          id?: string
+          monthly_rent?: number
+          notes?: string
+          renter_id?: string
+          room_id?: string
+          start_date?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "room_assignments_renter_id_fkey"
+            columns: ["renter_id"]
+            isOneToOne: false
+            referencedRelation: "renters"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_assignments_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      rooms: {
+        Row: {
+          created_at: string
+          description: string
+          id: string
+          max_occupants: number
+          monthly_rent: number
+          notes: string
+          room_number: string
+          status: Database["public"]["Enums"]["room_status"]
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          description?: string
+          id?: string
+          max_occupants?: number
+          monthly_rent?: number
+          notes?: string
+          room_number: string
+          status?: Database["public"]["Enums"]["room_status"]
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          description?: string
+          id?: string
+          max_occupants?: number
+          monthly_rent?: number
+          notes?: string
+          room_number?: string
+          status?: Database["public"]["Enums"]["room_status"]
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      system_settings: {
+        Row: {
+          address: string
+          boarding_house_name: string
+          created_at: string
+          currency: string
+          electricity_rate: number
+          id: string
+          owner_email: string
+          owner_mobile: string
+          owner_name: string
+          receipt_footer: string
+          singleton: boolean
+          timezone: string
+          updated_at: string
+          water_billing_mode: string
+          water_rate: number
+        }
+        ComputedFields: never
+        Insert: {
+          address?: string
+          boarding_house_name?: string
+          created_at?: string
+          currency?: string
+          electricity_rate?: number
+          id?: string
+          owner_email?: string
+          owner_mobile?: string
+          owner_name?: string
+          receipt_footer?: string
+          singleton?: boolean
+          timezone?: string
+          updated_at?: string
+          water_billing_mode?: string
+          water_rate?: number
+        }
+        Update: {
+          address?: string
+          boarding_house_name?: string
+          created_at?: string
+          currency?: string
+          electricity_rate?: number
+          id?: string
+          owner_email?: string
+          owner_mobile?: string
+          owner_name?: string
+          receipt_footer?: string
+          singleton?: boolean
+          timezone?: string
+          updated_at?: string
+          water_billing_mode?: string
+          water_rate?: number
+        }
+        Relationships: []
+      }
+      user_roles: {
+        Row: {
+          created_at: string
+          id: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          role?: Database["public"]["Enums"]["app_role"]
+          user_id?: string
+        }
+        Relationships: []
+      }
+      utility_rates: {
+        Row: {
+          created_at: string
+          effective_from: string
+          id: string
+          notes: string
+          rate: number
+          unit: string
+          updated_at: string
+          utility_type: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          effective_from: string
+          id?: string
+          notes?: string
+          rate: number
+          unit?: string
+          updated_at?: string
+          utility_type: string
+        }
+        Update: {
+          created_at?: string
+          effective_from?: string
+          id?: string
+          notes?: string
+          rate?: number
+          unit?: string
+          updated_at?: string
+          utility_type?: string
+        }
+        Relationships: []
+      }
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      get_dashboard: { Args: Record<PropertyKey, never>; Returns: Json }
+      has_role: {
+        Args: {
+          _role: Database["public"]["Enums"]["app_role"]
+          _user_id: string
+        }
+        Returns: boolean
+      }
+      owner_exists: { Args: Record<PropertyKey, never>; Returns: boolean }
+      save_room: {
+        Args: {
+          p_description: string
+          p_id: string
+          p_max_occupants: number
+          p_meter_number: string
+          p_monthly_rent: number
+          p_notes: string
+          p_room_number: string
+          p_status: Database["public"]["Enums"]["room_status"]
+        }
+        Returns: string
+      }
+    }
+    Enums: {
+      app_role: "owner"
+      room_status: "vacant" | "occupied" | "maintenance"
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
+}
+
+type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
+
+type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
+
+export type Tables<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+        DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+      DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])[TableName] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])
+    ? (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
+        Row: infer R
+      }
+      ? R
+      : never
+    : never
+
+export type TablesInsert<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Insert: infer I
+      }
+      ? I
+      : never
+    : never
+
+export type TablesUpdate<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Update: infer U
+      }
+      ? U
+      : never
+    : never
+
+export type Enums<
+  DefaultSchemaEnumNameOrOptions extends
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
+    : never) = never,
+> = DefaultSchemaEnumNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"][EnumName]
+  : DefaultSchemaEnumNameOrOptions extends keyof DefaultSchema["Enums"]
+    ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
+    : never
+
+export type CompositeTypes<
+  PublicCompositeTypeNameOrOptions extends
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
+    : never) = never,
+> = PublicCompositeTypeNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
+  ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
+  : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
+    ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+    : never
+
+export const Constants = {
+  public: {
+    Enums: {
+      app_role: ["owner"],
+      room_status: ["vacant", "occupied", "maintenance"],
+    },
+  },
+} as const

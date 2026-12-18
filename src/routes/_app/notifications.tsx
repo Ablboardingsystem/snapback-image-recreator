@@ -1,12 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Bell, CheckCheck } from "lucide-react";
+import { Bell, CheckCheck, Mail, MessageSquare, Save, Send } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  DEFAULT_NOTIFICATION_PREFS,
+  invokeOwnerNotification,
+  notificationPrefsSchema,
+} from "@/lib/notifications";
 
 export const Route = createFileRoute("/_app/notifications")({
   head: () => ({ meta: [{ title: "Notifications | ABL Boarding House" }] }),
@@ -16,16 +26,132 @@ export const Route = createFileRoute("/_app/notifications")({
 function NotificationsPage() {
   const queryClient = useQueryClient();
 
+  const [emailEnabled, setEmailEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.emailEnabled);
+  const [smsEnabled, setSmsEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.smsEnabled);
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerMobile, setOwnerMobile] = useState("");
+  const [advanceDays, setAdvanceDays] = useState("3");
+  const [overdueEnabled, setOverdueEnabled] = useState(true);
+  const [channelFilter, setChannelFilter] = useState<"all" | "email" | "sms" | "in_app">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "sent" | "failed" | "pending">("all");
+
+  const settingsQuery = useQuery({
+    queryKey: ["system-settings"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("system_settings").select("*").limit(1).maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  const prefsLogQuery = useQuery({
+    queryKey: ["notification-prefs"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("audit_logs")
+        .select("new_data")
+        .eq("entity_type", "notification_preferences")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return data?.new_data as Partial<typeof DEFAULT_NOTIFICATION_PREFS> | null;
+    },
+  });
+
   const notificationsQuery = useQuery({
     queryKey: ["notifications-list"],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("notification_logs")
-        .select("id, channel, notification_type, subject, message, status, is_read, created_at, renters(full_name)")
+        .select("id, channel, notification_type, subject, message, status, error, is_read, created_at, renters(full_name)")
         .order("created_at", { ascending: false })
-        .limit(50);
+        .limit(100);
       if (error) throw error;
       return data ?? [];
+    },
+  });
+
+  useEffect(() => {
+    if (settingsQuery.data) {
+      setOwnerEmail(settingsQuery.data.owner_email ?? "");
+      setOwnerMobile(settingsQuery.data.owner_mobile ?? "");
+    }
+  }, [settingsQuery.data]);
+
+  useEffect(() => {
+    const p = prefsLogQuery.data;
+    if (!p) return;
+    if (typeof p.emailEnabled === "boolean") setEmailEnabled(p.emailEnabled);
+    if (typeof p.smsEnabled === "boolean") setSmsEnabled(p.smsEnabled);
+    if (typeof p.advanceReminderDays === "number") setAdvanceDays(String(p.advanceReminderDays));
+    if (typeof p.overdueReminderEnabled === "boolean") setOverdueEnabled(p.overdueReminderEnabled);
+  }, [prefsLogQuery.data]);
+
+  const savePrefsMutation = useMutation({
+    mutationFn: async () => {
+      const parsed = notificationPrefsSchema.safeParse({
+        emailEnabled,
+        smsEnabled,
+        ownerEmail,
+        ownerMobile,
+        advanceReminderDays: Number(advanceDays),
+        overdueReminderEnabled: overdueEnabled,
+      });
+      if (!parsed.success) {
+        throw new Error(parsed.error.issues[0]?.message ?? "Invalid notification settings");
+      }
+      if (settingsQuery.data?.id) {
+        const { error } = await supabase
+          .from("system_settings")
+          .update({
+            owner_email: parsed.data.ownerEmail,
+            owner_mobile: parsed.data.ownerMobile,
+          })
+          .eq("id", settingsQuery.data.id);
+        if (error) throw error;
+      }
+      const { error: logErr } = await supabase.from("audit_logs").insert({
+        action: "update_notification_preferences",
+        entity_type: "notification_preferences",
+        new_data: parsed.data,
+      });
+      if (logErr) throw logErr;
+    },
+    onSuccess: () => {
+      toast.success("Notification preferences saved");
+      void queryClient.invalidateQueries({ queryKey: ["system-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["notification-prefs"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const testChannelMutation = useMutation({
+    mutationFn: async (channel: "email" | "sms") => {
+      const res = await invokeOwnerNotification({
+        channel,
+        notificationType: "test",
+        renterName: "Test Renter",
+        roomNumber: "101",
+        billingPeriod: "2026-12-01",
+        dueDate: "2027-01-16",
+        monthlyRent: 4500,
+        electricityKwh: 40,
+        electricityCharge: 500,
+        waterCharge: 250,
+        previousBalance: 0,
+        totalAmountDue: 5250,
+        customMessage: `Test ${channel.toUpperCase()} notification from ABL Boarding House.`,
+      });
+      if (!res.ok) throw new Error(res.error ?? `Test ${channel} failed`);
+      return channel;
+    },
+    onSuccess: (channel) => {
+      toast.success(`Test ${channel.toUpperCase()} sent successfully`);
+      void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
+    },
+    onError: (err: Error) => {
+      toast.error(err.message);
+      void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
     },
   });
 
@@ -39,7 +165,6 @@ function NotificationsPage() {
       void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
       void queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
     },
-    onError: (err: Error) => toast.error(err.message),
   });
 
   const markOneReadMutation = useMutation({
@@ -53,30 +178,158 @@ function NotificationsPage() {
     },
   });
 
-  const list = notificationsQuery.data ?? [];
+  const filteredList = useMemo(() => {
+    return (notificationsQuery.data ?? []).filter((n) => {
+      if (channelFilter !== "all" && n.channel !== channelFilter) return false;
+      if (statusFilter !== "all" && n.status !== statusFilter) return false;
+      return true;
+    });
+  }, [notificationsQuery.data, channelFilter, statusFilter]);
+
+  function handleSavePrefs(e: FormEvent) {
+    e.preventDefault();
+    savePrefsMutation.mutate();
+  }
 
   return (
     <div className="space-y-6">
+      {/* Notification Settings */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Owner Notification Settings</CardTitle>
+          <CardDescription>
+            Configure Resend (Email) and Semaphore (SMS) delivery via Supabase Edge Functions. Server API keys remain in Supabase secrets.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSavePrefs} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded-lg border border-border p-3">
+                <div className="flex items-center gap-2.5">
+                  <Mail className="size-4 text-primary" />
+                  <div>
+                    <p className="text-sm font-medium">Email Notifications (Resend)</p>
+                    <p className="text-xs text-muted-foreground">Send billing & payment alerts to owner email</p>
+                  </div>
+                </div>
+                <Switch checked={emailEnabled} onCheckedChange={setEmailEnabled} />
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border border-border p-3">
+                <div className="flex items-center gap-2.5">
+                  <MessageSquare className="size-4 text-emerald-600" />
+                  <div>
+                    <p className="text-sm font-medium">SMS Notifications (Semaphore)</p>
+                    <p className="text-xs text-muted-foreground">Send concise billing summaries to owner mobile</p>
+                  </div>
+                </div>
+                <Switch checked={smsEnabled} onCheckedChange={setSmsEnabled} />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="n-email">Owner Email Address</Label>
+                <Input id="n-email" type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} placeholder="owner@example.com" />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="n-mobile">Owner Mobile Number</Label>
+                <Input id="n-mobile" value={ownerMobile} onChange={(e) => setOwnerMobile(e.target.value)} placeholder="0917 123 4567" />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="n-days">Advance Reminder (Days Before Due)</Label>
+                <Input id="n-days" type="number" min="0" max="30" value={advanceDays} onChange={(e) => setAdvanceDays(e.target.value)} />
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border border-border p-3">
+                <div>
+                  <p className="text-sm font-medium">Overdue Reminders</p>
+                  <p className="text-xs text-muted-foreground">Notify owner when bills pass their due date</p>
+                </div>
+                <Switch checked={overdueEnabled} onCheckedChange={setOverdueEnabled} />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={testChannelMutation.isPending}
+                  onClick={() => testChannelMutation.mutate("email")}
+                >
+                  <Send className="mr-1.5 size-4" /> Test Email
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={testChannelMutation.isPending}
+                  onClick={() => testChannelMutation.mutate("sms")}
+                >
+                  <Send className="mr-1.5 size-4" /> Test SMS
+                </Button>
+              </div>
+              <Button type="submit" disabled={savePrefsMutation.isPending}>
+                <Save className="mr-1.5 size-4" />
+                {savePrefsMutation.isPending ? "Saving..." : "Save Preferences"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      {/* Notification History */}
       <Card>
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Bell className="size-5 text-primary" /> Notifications
+              <Bell className="size-5 text-primary" /> Notification History
             </CardTitle>
-            <CardDescription>System alerts, billing reminders, and payment notifications.</CardDescription>
+            <CardDescription>Delivery logs for email, SMS, and scheduled in-app reminders.</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={() => markAllReadMutation.mutate()} disabled={list.every((n) => n.is_read)}>
-            <CheckCheck className="mr-1.5 size-4" /> Mark All Read
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={channelFilter} onValueChange={(v) => setChannelFilter(v as typeof channelFilter)}>
+              <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Channels</SelectItem>
+                <SelectItem value="email">Email</SelectItem>
+                <SelectItem value="sms">SMS</SelectItem>
+                <SelectItem value="in_app">In-App</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
+              <SelectTrigger className="w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="sent">Sent</SelectItem>
+                <SelectItem value="failed">Failed</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => markAllReadMutation.mutate()}
+              disabled={filteredList.every((n) => n.is_read)}
+            >
+              <CheckCheck className="mr-1.5 size-4" /> Mark All Read
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
-          {list.length === 0 ? (
+          {filteredList.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border py-10 text-center">
-              <p className="text-sm text-muted-foreground">No notifications yet.</p>
+              <p className="text-sm text-muted-foreground">No notification logs match your filter.</p>
             </div>
           ) : (
             <ul className="space-y-3">
-              {list.map((n) => (
+              {filteredList.map((n) => (
                 <li
                   key={n.id}
                   className={`flex flex-col justify-between gap-2 rounded-lg border p-4 sm:flex-row sm:items-center ${
@@ -84,14 +337,18 @@ function NotificationsPage() {
                   }`}
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold">{n.subject || n.notification_type}</span>
                       <Badge variant="outline" className="text-[10px] uppercase">
                         {n.channel}
                       </Badge>
-                      {!n.is_read && <Badge>New</Badge>}
+                      <Badge variant={n.status === "sent" ? "default" : n.status === "failed" ? "destructive" : "secondary"}>
+                        {n.status}
+                      </Badge>
+                      {!n.is_read && <Badge>Unread</Badge>}
                     </div>
                     <p className="text-xs text-muted-foreground">{n.message}</p>
+                    {n.error && <p className="text-xs text-destructive">Error: {n.error}</p>}
                     <p className="text-[11px] text-muted-foreground">
                       {new Date(n.created_at).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}
                     </p>

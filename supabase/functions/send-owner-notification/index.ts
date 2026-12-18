@@ -1,0 +1,215 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+
+interface NotificationPayload {
+  channel: "email" | "sms";
+  notificationType:
+    | "upcoming_due"
+    | "billing_generated"
+    | "payment_received"
+    | "partial_payment"
+    | "overdue_billing"
+    | "scheduled_billing_failed"
+    | "test";
+  renterId?: string | null;
+  billingRecordId?: string | null;
+  renterName?: string;
+  roomNumber?: string;
+  billingPeriod?: string;
+  dueDate?: string;
+  monthlyRent?: number;
+  electricityKwh?: number;
+  electricityCharge?: number;
+  waterCharge?: number;
+  previousBalance?: number;
+  totalAmountDue?: number;
+  customMessage?: string;
+}
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+async function sendWithRetry(fn: () => Promise<Response>, retries = 2): Promise<Response> {
+  let lastErr: unknown;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const res = await fn();
+      if (res.status < 500 || i === retries) return res;
+    } catch (err) {
+      lastErr = err;
+      if (i === retries) throw err;
+    }
+    await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+  }
+  throw lastErr;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return json(405, { error: "Method not allowed" });
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
+  if (!supabaseUrl || !serviceKey) return json(500, { error: "Missing Supabase server credentials" });
+
+  const authHeader = req.headers.get("authorization") ?? "";
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!token) return json(401, { error: "Unauthorized" });
+
+  const admin = createClient(supabaseUrl, serviceKey);
+  const isCron = Boolean(cronSecret && token === cronSecret);
+
+  if (!isCron) {
+    const { data: userData, error: userErr } = await admin.auth.getUser(token);
+    if (userErr || !userData.user) return json(401, { error: "Invalid token" });
+    const { data: isOwner } = await admin.rpc("has_role", {
+      _user_id: userData.user.id,
+      _role: "owner",
+    });
+    if (!isOwner) return json(403, { error: "Owner access required" });
+  }
+
+  const payload = (await req.json()) as NotificationPayload;
+
+  const { data: settings } = await admin.from("system_settings").select("*").limit(1).maybeSingle();
+  const ownerEmail = settings?.owner_email?.trim() ?? "";
+  const ownerMobile = settings?.owner_mobile?.trim() ?? "";
+  const bhName = settings?.boarding_house_name ?? "ABL Boarding House";
+
+  // Duplicate notification prevention for non-test notifications within the same Manila day
+  if (payload.notificationType !== "test" && payload.billingRecordId) {
+    const todayPrefix = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
+    const { data: existing } = await admin
+      .from("notification_logs")
+      .select("id, created_at")
+      .eq("billing_record_id", payload.billingRecordId)
+      .eq("notification_type", payload.notificationType)
+      .eq("channel", payload.channel)
+      .eq("status", "sent")
+      .gte("created_at", `${todayPrefix}T00:00:00+08:00`)
+      .limit(1);
+
+    if (existing && existing.length > 0) {
+      return json(200, { skipped: true, reason: "Duplicate notification prevented for today" });
+    }
+  }
+
+  const subject = `[${bhName}] ${payload.notificationType.replace(/_/g, " ").toUpperCase()}`;
+  const emailHtml = `
+    <h2>${bhName} — ${payload.notificationType.replace(/_/g, " ")}</h2>
+    <p>${payload.customMessage ?? ""}</p>
+    <ul>
+      <li><strong>Renter:</strong> ${payload.renterName ?? "—"}</li>
+      <li><strong>Room:</strong> ${payload.roomNumber ?? "—"}</li>
+      <li><strong>Billing Period:</strong> ${payload.billingPeriod ?? "—"}</li>
+      <li><strong>Due Date:</strong> ${payload.dueDate ?? "—"}</li>
+      <li><strong>Monthly Rent:</strong> ₱${Number(payload.monthlyRent ?? 0).toFixed(2)}</li>
+      <li><strong>Electricity:</strong> ${Number(payload.electricityKwh ?? 0)} kWh (₱${Number(payload.electricityCharge ?? 0).toFixed(2)})</li>
+      <li><strong>Water Charge:</strong> ₱${Number(payload.waterCharge ?? 0).toFixed(2)}</li>
+      <li><strong>Previous Balance:</strong> ₱${Number(payload.previousBalance ?? 0).toFixed(2)}</li>
+      <li><strong>Total Amount Due:</strong> ₱${Number(payload.totalAmountDue ?? 0).toFixed(2)}</li>
+    </ul>
+  `;
+
+  const smsText =
+    payload.customMessage ??
+    `${bhName}: ${payload.renterName ?? "Renter"} (Rm ${payload.roomNumber ?? "—"}) Due ${payload.dueDate ?? "—"} Total PHP ${Number(payload.totalAmountDue ?? 0).toFixed(2)}.`;
+
+  if (payload.channel === "email") {
+    const resendKey = Deno.env.get("RESEND_API_KEY") ?? "";
+    const fromEmail = Deno.env.get("RESEND_FROM_EMAIL") ?? "onboarding@resend.dev";
+    if (!resendKey || !ownerEmail) {
+      const errMsg = !resendKey ? "RESEND_API_KEY secret is not configured." : "Owner email is not configured.";
+      await admin.from("notification_logs").insert({
+        renter_id: payload.renterId ?? null,
+        billing_record_id: payload.billingRecordId ?? null,
+        channel: "email",
+        notification_type: payload.notificationType,
+        subject,
+        message: errMsg,
+        status: "failed",
+        error: errMsg,
+      });
+      return json(400, { ok: false, error: errMsg });
+    }
+
+    const res = await sendWithRetry(() =>
+      fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: fromEmail, to: [ownerEmail], subject, html: emailHtml }),
+      }),
+    );
+
+    const ok = res.ok;
+    const bodyText = await res.text();
+    await admin.from("notification_logs").insert({
+      renter_id: payload.renterId ?? null,
+      billing_record_id: payload.billingRecordId ?? null,
+      channel: "email",
+      notification_type: payload.notificationType,
+      subject,
+      message: ok ? `Email sent to ${ownerEmail}` : bodyText,
+      status: ok ? "sent" : "failed",
+      sent_at: ok ? new Date().toISOString() : null,
+      error: ok ? null : bodyText,
+    });
+    return json(ok ? 200 : 502, { ok, details: bodyText });
+  }
+
+  // SMS via Semaphore
+  const semaphoreKey = Deno.env.get("SEMAPHORE_API_KEY") ?? "";
+  const senderName = Deno.env.get("SEMAPHORE_SENDER_NAME") ?? "ABL";
+  if (!semaphoreKey || !ownerMobile) {
+    const errMsg = !semaphoreKey ? "SEMAPHORE_API_KEY secret is not configured." : "Owner mobile number is not configured.";
+    await admin.from("notification_logs").insert({
+      renter_id: payload.renterId ?? null,
+      billing_record_id: payload.billingRecordId ?? null,
+      channel: "sms",
+      notification_type: payload.notificationType,
+      subject,
+      message: smsText,
+      status: "failed",
+      error: errMsg,
+    });
+    return json(400, { ok: false, error: errMsg });
+  }
+
+  const res = await sendWithRetry(() =>
+    fetch("https://api.semaphore.co/api/v4/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        apikey: semaphoreKey,
+        number: ownerMobile,
+        message: smsText,
+        sendername: senderName,
+      }),
+    }),
+  );
+
+  const ok = res.ok;
+  const bodyText = await res.text();
+  await admin.from("notification_logs").insert({
+    renter_id: payload.renterId ?? null,
+    billing_record_id: payload.billingRecordId ?? null,
+    channel: "sms",
+    notification_type: payload.notificationType,
+    subject,
+    message: smsText,
+    status: ok ? "sent" : "failed",
+    sent_at: ok ? new Date().toISOString() : null,
+    error: ok ? null : bodyText,
+  });
+
+  return json(ok ? 200 : 502, { ok, details: bodyText });
+});

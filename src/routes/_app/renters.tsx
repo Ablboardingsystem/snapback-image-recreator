@@ -1,0 +1,615 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute } from "@tanstack/react-router";
+import { Archive, Calendar, Eye, LogOut, Pencil, Plus, Search, UserCheck } from "lucide-react";
+import { useMemo, useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import { z } from "zod";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { supabase } from "@/integrations/supabase/client";
+import { fieldErrors } from "@/lib/auth";
+import { formatShortDate, getBillingAnniversaries, isValidIsoDate } from "@/lib/billing-dates";
+import { formatPeso } from "@/lib/format";
+
+export const Route = createFileRoute("/_app/renters")({
+  head: () => ({ meta: [{ title: "Renters | ABL Boarding House" }] }),
+  component: RentersPage,
+});
+
+interface AssignmentRow {
+  id: string;
+  room_id: string;
+  start_date: string;
+  end_date: string | null;
+  status: string;
+  monthly_rent: number;
+  deposit_amount: number;
+  rooms: { room_number: string } | null;
+}
+
+interface RenterRow {
+  id: string;
+  full_name: string;
+  mobile: string;
+  email: string;
+  home_address: string;
+  id_type: string;
+  id_number: string;
+  emergency_contact_name: string;
+  emergency_contact_mobile: string;
+  status: string;
+  notes: string;
+  created_at: string;
+  room_assignments: AssignmentRow[];
+}
+
+interface RoomOption {
+  id: string;
+  room_number: string;
+  monthly_rent: number;
+  max_occupants: number;
+  status: string;
+  room_assignments: Array<{ id: string; status: string }>;
+}
+
+const renterSchema = z.object({
+  full_name: z.string().trim().min(2, "Enter the renter's full name").max(120),
+  mobile: z.string().trim().max(30),
+  email: z.union([z.literal(""), z.email("Enter a valid email")]),
+  home_address: z.string().trim().max(300),
+  emergency_contact_name: z.string().trim().max(120),
+  emergency_contact_mobile: z.string().trim().max(30),
+  notes: z.string().trim().max(1000),
+});
+
+function formatRenterCode(id: string) {
+  return `RNT-${id.slice(0, 6).toUpperCase()}`;
+}
+
+function todayManila() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
+}
+
+function RentersPage() {
+  const queryClient = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<"all" | "active" | "inactive" | "assigned" | "unassigned">("all");
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<RenterRow | null>(null);
+  const [viewing, setViewing] = useState<RenterRow | null>(null);
+  const [assigningRenter, setAssigningRenter] = useState<RenterRow | null>(null);
+
+  const [fullName, setFullName] = useState("");
+  const [mobile, setMobile] = useState("");
+  const [email, setEmail] = useState("");
+  const [homeAddress, setHomeAddress] = useState("");
+  const [emergencyName, setEmergencyName] = useState("");
+  const [emergencyMobile, setEmergencyMobile] = useState("");
+  const [notes, setNotes] = useState("");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // Move-in form state
+  const [assignRoomId, setAssignRoomId] = useState("");
+  const [moveInDate, setMoveInDate] = useState(todayManila);
+  const [assignRent, setAssignRent] = useState("0");
+  const [depositAmount, setDepositAmount] = useState("0");
+
+  const rentersQuery = useQuery({
+    queryKey: ["renters-list"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("renters")
+        .select(
+          "id, full_name, mobile, email, home_address, id_type, id_number, emergency_contact_name, emergency_contact_mobile, status, notes, created_at, room_assignments(id, room_id, start_date, end_date, status, monthly_rent, deposit_amount, rooms(room_number))",
+        )
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as unknown as RenterRow[];
+    },
+  });
+
+  const roomsQuery = useQuery({
+    queryKey: ["renter-room-options"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("rooms")
+        .select("id, room_number, monthly_rent, max_occupants, status, room_assignments(id, status)")
+        .order("room_number", { ascending: true });
+      if (error) throw error;
+      return (data ?? []) as unknown as RoomOption[];
+    },
+  });
+
+  const saveRenterMutation = useMutation({
+    mutationFn: async () => {
+      const parsed = renterSchema.safeParse({
+        full_name: fullName,
+        mobile,
+        email,
+        home_address: homeAddress,
+        emergency_contact_name: emergencyName,
+        emergency_contact_mobile: emergencyMobile,
+        notes,
+      });
+      if (!parsed.success) {
+        setErrors(fieldErrors(parsed.error));
+        throw new Error("Please fix the highlighted fields.");
+      }
+      setErrors({});
+      if (editing) {
+        const { error } = await supabase.from("renters").update(parsed.data).eq("id", editing.id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from("renters").insert(parsed.data);
+        if (error) throw error;
+      }
+    },
+    onSuccess: () => {
+      toast.success(editing ? "Renter updated" : "Renter added");
+      setFormOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+    },
+    onError: (err: Error) => {
+      if (err.message !== "Please fix the highlighted fields.") toast.error(err.message);
+    },
+  });
+
+  const assignMutation = useMutation({
+    mutationFn: async () => {
+      if (!assigningRenter || !assignRoomId) throw new Error("Select a room.");
+      if (!isValidIsoDate(moveInDate)) throw new Error("Enter a valid move-in date.");
+      const rent = Number(assignRent);
+      const deposit = Number(depositAmount);
+      if (Number.isNaN(rent) || rent < 0) throw new Error("Monthly rent cannot be negative.");
+      if (Number.isNaN(deposit) || deposit < 0) throw new Error("Security deposit cannot be negative.");
+
+      const { error } = await supabase.from("room_assignments").insert({
+        renter_id: assigningRenter.id,
+        room_id: assignRoomId,
+        start_date: moveInDate,
+        monthly_rent: rent,
+        deposit_amount: deposit,
+        status: "active",
+      });
+      if (error) throw error;
+      if (assigningRenter.status !== "active") {
+        await supabase.from("renters").update({ status: "active" }).eq("id", assigningRenter.id);
+      }
+    },
+    onSuccess: () => {
+      toast.success("Room assigned and room status updated");
+      setAssigningRenter(null);
+      void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["renter-room-options"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const moveOutMutation = useMutation({
+    mutationFn: async (assignmentId: string) => {
+      const { error } = await supabase
+        .from("room_assignments")
+        .update({ status: "ended", end_date: todayManila() })
+        .eq("id", assignmentId);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("Renter moved out and room status updated");
+      void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["renter-room-options"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: async (renter: RenterRow) => {
+      const activeAssign = renter.room_assignments.find((a) => a.status === "active");
+      if (activeAssign) {
+        const { error: endErr } = await supabase
+          .from("room_assignments")
+          .update({ status: "ended", end_date: todayManila() })
+          .eq("id", activeAssign.id);
+        if (endErr) throw endErr;
+      }
+      const nextStatus = renter.status === "active" ? "inactive" : "active";
+      const { error } = await supabase.from("renters").update({ status: nextStatus }).eq("id", renter.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("Renter status updated");
+      void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  function openAdd() {
+    setEditing(null);
+    setFullName("");
+    setMobile("");
+    setEmail("");
+    setHomeAddress("");
+    setEmergencyName("");
+    setEmergencyMobile("");
+    setNotes("");
+    setErrors({});
+    setFormOpen(true);
+  }
+
+  function openEdit(r: RenterRow) {
+    setEditing(r);
+    setFullName(r.full_name);
+    setMobile(r.mobile);
+    setEmail(r.email);
+    setHomeAddress(r.home_address);
+    setEmergencyName(r.emergency_contact_name);
+    setEmergencyMobile(r.emergency_contact_mobile);
+    setNotes(r.notes);
+    setErrors({});
+    setFormOpen(true);
+  }
+
+  function openAssign(r: RenterRow) {
+    setAssigningRenter(r);
+    setAssignRoomId("");
+    setMoveInDate(todayManila());
+    setAssignRent("0");
+    setDepositAmount("0");
+  }
+
+  const availableRooms = useMemo(() => {
+    return (roomsQuery.data ?? []).filter((room) => {
+      if (room.status === "maintenance") return false;
+      const activeCount = room.room_assignments.filter((a) => a.status === "active").length;
+      return activeCount < room.max_occupants;
+    });
+  }, [roomsQuery.data]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (rentersQuery.data ?? []).filter((r) => {
+      const activeAssign = r.room_assignments.find((a) => a.status === "active");
+      if (filter === "active" && r.status !== "active") return false;
+      if (filter === "inactive" && r.status !== "inactive") return false;
+      if (filter === "assigned" && !activeAssign) return false;
+      if (filter === "unassigned" && activeAssign) return false;
+      if (!q) return true;
+      return (
+        r.full_name.toLowerCase().includes(q) ||
+        formatRenterCode(r.id).toLowerCase().includes(q) ||
+        r.mobile.toLowerCase().includes(q) ||
+        r.email.toLowerCase().includes(q) ||
+        (activeAssign?.rooms?.room_number ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [rentersQuery.data, search, filter]);
+
+  function handleSaveSubmit(e: FormEvent) {
+    e.preventDefault();
+    saveRenterMutation.mutate();
+  }
+
+  function handleAssignSubmit(e: FormEvent) {
+    e.preventDefault();
+    assignMutation.mutate();
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Renter Management</CardTitle>
+            <CardDescription>Manage renter profiles, move-in/move-out assignments, and billing anniversaries.</CardDescription>
+          </div>
+          <Button onClick={openAdd}>
+            <Plus className="mr-1.5 size-4" /> Add Renter
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-56 flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search renter ID, name, room..." className="pl-9" />
+            </div>
+            <Select value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
+              <SelectTrigger className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Renters</SelectItem>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="inactive">Archived</SelectItem>
+                <SelectItem value="assigned">With Room</SelectItem>
+                <SelectItem value="unassigned">Unassigned</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {rentersQuery.isLoading ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">Loading renters...</p>
+          ) : filtered.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border py-10 text-center">
+              <p className="text-sm font-medium text-muted-foreground">No renters found.</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Renter ID</TableHead>
+                    <TableHead>Full Name</TableHead>
+                    <TableHead>Contact</TableHead>
+                    <TableHead>Assigned Room</TableHead>
+                    <TableHead>Move-in Date</TableHead>
+                    <TableHead>Monthly Rent</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filtered.map((r) => {
+                    const active = r.room_assignments.find((a) => a.status === "active");
+                    return (
+                      <TableRow key={r.id}>
+                        <TableCell className="font-mono text-xs">{formatRenterCode(r.id)}</TableCell>
+                        <TableCell className="font-semibold">{r.full_name}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{r.mobile || r.email || "—"}</TableCell>
+                        <TableCell>{active?.rooms ? `Room ${active.rooms.room_number}` : "Unassigned"}</TableCell>
+                        <TableCell>{active ? formatShortDate(active.start_date) : "—"}</TableCell>
+                        <TableCell>{active ? formatPeso(Number(active.monthly_rent)) : "—"}</TableCell>
+                        <TableCell>
+                          <Badge variant={r.status === "active" ? "default" : "secondary"}>
+                            {r.status === "active" ? "Active" : "Archived"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            <Button size="icon" variant="ghost" onClick={() => setViewing(r)} title="View details">
+                              <Eye className="size-4" />
+                            </Button>
+                            <Button size="icon" variant="ghost" onClick={() => openEdit(r)} title="Edit renter">
+                              <Pencil className="size-4" />
+                            </Button>
+                            {active ? (
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                onClick={() => moveOutMutation.mutate(active.id)}
+                                title="Move out"
+                              >
+                                <LogOut className="size-4 text-amber-600" />
+                              </Button>
+                            ) : (
+                              <Button size="icon" variant="ghost" onClick={() => openAssign(r)} title="Move in / Assign room">
+                                <UserCheck className="size-4 text-emerald-600" />
+                              </Button>
+                            )}
+                            <Button size="icon" variant="ghost" onClick={() => archiveMutation.mutate(r)} title="Archive / Restore">
+                              <Archive className="size-4" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Add / Edit Renter Dialog */}
+      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{editing ? `Edit ${editing.full_name}` : "Add New Renter"}</DialogTitle>
+            <DialogDescription>Renter ID is automatically generated upon creation.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveSubmit} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="r-name">Full Name *</Label>
+                <Input id="r-name" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+                {errors["full_name"] && <p className="text-xs text-destructive">{errors["full_name"]}</p>}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="r-mobile">Contact Number</Label>
+                <Input id="r-mobile" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="0917 123 4567" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="r-email">Email Address</Label>
+                <Input id="r-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                {errors["email"] && <p className="text-xs text-destructive">{errors["email"]}</p>}
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="r-addr">Complete Address</Label>
+                <Input id="r-addr" value={homeAddress} onChange={(e) => setHomeAddress(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="r-emg-name">Emergency Contact Name</Label>
+                <Input id="r-emg-name" value={emergencyName} onChange={(e) => setEmergencyName(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="r-emg-mob">Emergency Contact Mobile</Label>
+                <Input id="r-emg-mob" value={emergencyMobile} onChange={(e) => setEmergencyMobile(e.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="r-notes">Notes</Label>
+                <Textarea id="r-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={saveRenterMutation.isPending}>
+                {saveRenterMutation.isPending ? "Saving..." : editing ? "Save Changes" : "Add Renter"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Move-in / Assign Room Dialog */}
+      <Dialog open={Boolean(assigningRenter)} onOpenChange={(o) => !o && setAssigningRenter(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Move-In: {assigningRenter?.full_name}</DialogTitle>
+            <DialogDescription>Assign an available room and set the billing anniversary move-in date.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAssignSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Room *</Label>
+              <Select
+                value={assignRoomId}
+                onValueChange={(id) => {
+                  setAssignRoomId(id);
+                  const room = availableRooms.find((r) => r.id === id);
+                  if (room) setAssignRent(String(room.monthly_rent));
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Select available room" />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableRooms.map((rm) => {
+                    const count = rm.room_assignments.filter((a) => a.status === "active").length;
+                    return (
+                      <SelectItem key={rm.id} value={rm.id}>
+                        Room {rm.room_number} ({count}/{rm.max_occupants}) — {formatPeso(Number(rm.monthly_rent))}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="a-date">Move-in Date *</Label>
+                <Input id="a-date" type="date" value={moveInDate} onChange={(e) => setMoveInDate(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="a-rent">Monthly Rent (₱)</Label>
+                <Input id="a-rent" type="number" step="0.01" min="0" value={assignRent} onChange={(e) => setAssignRent(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="a-dep">Security Deposit (₱)</Label>
+                <Input id="a-dep" type="number" step="0.01" min="0" value={depositAmount} onChange={(e) => setDepositAmount(e.target.value)} />
+              </div>
+            </div>
+            {isValidIsoDate(moveInDate) && (
+              <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                <p className="font-semibold text-foreground">Upcoming Billing Anniversaries</p>
+                <p className="mt-1 text-muted-foreground">
+                  {getBillingAnniversaries(moveInDate, 4).map(formatShortDate).join(" · ")}
+                </p>
+              </div>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAssigningRenter(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={assignMutation.isPending}>
+                {assignMutation.isPending ? "Assigning..." : "Confirm Move-In"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* View Renter Details & History Dialog */}
+      <Dialog open={Boolean(viewing)} onOpenChange={(o) => !o && setViewing(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{viewing?.full_name}</DialogTitle>
+            <DialogDescription className="font-mono">{viewing ? formatRenterCode(viewing.id) : ""}</DialogDescription>
+          </DialogHeader>
+          {viewing && (
+            <div className="space-y-4 text-sm">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className="text-xs text-muted-foreground">Contact</span>
+                  <p className="font-medium">{viewing.mobile || "—"}</p>
+                </div>
+                <div>
+                  <span className="text-xs text-muted-foreground">Email</span>
+                  <p className="font-medium">{viewing.email || "—"}</p>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-xs text-muted-foreground">Address</span>
+                  <p className="font-medium">{viewing.home_address || "—"}</p>
+                </div>
+              </div>
+
+              {(() => {
+                const active = viewing.room_assignments.find((a) => a.status === "active");
+                if (!active) return null;
+                return (
+                  <div className="rounded-lg border border-border bg-muted/40 p-3">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Calendar className="size-3.5 text-primary" /> Billing Anniversary Schedule
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Move-in: {formatShortDate(active.start_date)} · Deposit: {formatPeso(Number(active.deposit_amount))}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {getBillingAnniversaries(active.start_date, 4).map((d) => (
+                        <Badge key={d} variant="outline">
+                          {formatShortDate(d)}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Room Assignment History</p>
+                {viewing.room_assignments.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No room assignments recorded.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {viewing.room_assignments.map((a) => (
+                      <li key={a.id} className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
+                        <div>
+                          <span className="font-semibold">Room {a.rooms?.room_number ?? "—"}</span>
+                          <span className="ml-2 text-muted-foreground">
+                            {formatShortDate(a.start_date)} → {a.end_date ? formatShortDate(a.end_date) : "Present"}
+                          </span>
+                        </div>
+                        <Badge variant={a.status === "active" ? "default" : "secondary"}>{a.status}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

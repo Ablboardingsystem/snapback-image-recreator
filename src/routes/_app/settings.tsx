@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Save } from "lucide-react";
+import { MessageSquare, Save, Send } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,9 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { fieldErrors } from "@/lib/auth";
+import { invokeOwnerNotification } from "@/lib/notifications";
 import { WATER_MODES, settingsSchema } from "@/lib/settings";
+import { DEFAULT_SMS_PREFS, isValidPhMobile, normalizePhMobile, type SmsPreferences } from "@/lib/sms-alerts";
 import { useTheme } from "@/lib/theme";
 
 export const Route = createFileRoute("/_app/settings")({
@@ -40,6 +43,7 @@ function SettingsPage() {
   const [waterMode, setWaterMode] = useState<"fixed_per_renter" | "fixed_per_room" | "metered" | "included">("fixed_per_renter");
   const [waterRate, setWaterRate] = useState("0");
   const [receiptFooter, setReceiptFooter] = useState("");
+  const [smsPrefs, setSmsPrefs] = useState<SmsPreferences>(DEFAULT_SMS_PREFS);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const settingsQuery = useQuery({
@@ -47,6 +51,34 @@ function SettingsPage() {
     queryFn: async () => {
       const { data, error } = await supabase.from("system_settings").select("*").limit(1).maybeSingle();
       if (error) throw error;
+      return data;
+    },
+  });
+
+  const smsPrefsQuery = useQuery({
+    queryKey: ["sms-preferences"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("audit_logs")
+        .select("new_data")
+        .eq("entity_type", "sms_preferences")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return data?.new_data as Partial<SmsPreferences> | null;
+    },
+  });
+
+  const latestSmsLogQuery = useQuery({
+    queryKey: ["latest-sms-log"],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("notification_logs")
+        .select("status, error, created_at")
+        .eq("channel", "sms")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
       return data;
     },
   });
@@ -66,14 +98,31 @@ function SettingsPage() {
     setReceiptFooter(s.receipt_footer);
   }, [settingsQuery.data]);
 
+  useEffect(() => {
+    const p = smsPrefsQuery.data;
+    if (!p) return;
+    setSmsPrefs({
+      smsEnabled: Boolean(p.smsEnabled ?? DEFAULT_SMS_PREFS.smsEnabled),
+      upcomingDueEnabled: p.upcomingDueEnabled ?? DEFAULT_SMS_PREFS.upcomingDueEnabled,
+      dueTodayEnabled: p.dueTodayEnabled ?? DEFAULT_SMS_PREFS.dueTodayEnabled,
+      overdueEnabled: p.overdueEnabled ?? DEFAULT_SMS_PREFS.overdueEnabled,
+      monthlySummaryEnabled: p.monthlySummaryEnabled ?? DEFAULT_SMS_PREFS.monthlySummaryEnabled,
+    });
+  }, [smsPrefsQuery.data]);
+
   const saveMutation = useMutation({
     mutationFn: async () => {
+      const normalizedMobile = ownerMobile.trim() ? normalizePhMobile(ownerMobile) || ownerMobile.trim() : "";
+      if (smsPrefs.smsEnabled && !isValidPhMobile(normalizedMobile)) {
+        throw new Error("Enter a valid Philippine mobile number (+639XXXXXXXXX or 09XXXXXXXXX) to enable SMS alerts.");
+      }
+
       const parsed = settingsSchema.safeParse({
         boarding_house_name: boardingHouseName,
         address,
         owner_name: ownerName,
         owner_email: ownerEmail,
-        owner_mobile: ownerMobile,
+        owner_mobile: normalizedMobile,
         electricity_rate: Number(electricityRate),
         water_billing_mode: waterMode,
         water_rate: Number(waterRate),
@@ -96,6 +145,12 @@ function SettingsPage() {
         setSettingsId(data.id);
       }
 
+      await supabase.from("audit_logs").insert({
+        action: "update_sms_preferences",
+        entity_type: "sms_preferences",
+        new_data: { ...smsPrefs },
+      });
+
       if (Number(settingsQuery.data?.electricity_rate ?? -1) !== v.electricity_rate) {
         await supabase.from("utility_rates").insert({
           utility_type: "electricity",
@@ -107,12 +162,39 @@ function SettingsPage() {
       }
     },
     onSuccess: () => {
-      toast.success("Settings saved");
+      toast.success("Settings & SMS preferences saved");
       void queryClient.invalidateQueries({ queryKey: ["system-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["sms-preferences"] });
       void queryClient.invalidateQueries({ queryKey: ["utility-rates"] });
     },
     onError: (err: Error) => {
       if (err.message !== "Please fix the highlighted fields.") toast.error(err.message);
+    },
+  });
+
+  const testSmsMutation = useMutation({
+    mutationFn: async () => {
+      const normalized = normalizePhMobile(ownerMobile);
+      if (!normalized) {
+        throw new Error("Enter and save a valid Philippine mobile number (+639XXXXXXXXX) first.");
+      }
+      const res = await invokeOwnerNotification({
+        channel: "sms",
+        notificationType: "test",
+        customMessage: `ABL BOARDING HOUSE ALERT\n\nTest SMS to Owner (${normalized}).\nAutomatic rent collection alerts are configured.`,
+      });
+      if (!res.ok) throw new Error(res.error ?? "Test SMS failed");
+      return normalized;
+    },
+    onSuccess: (recipient) => {
+      toast.success(`Test SMS sent to ${recipient}`);
+      void queryClient.invalidateQueries({ queryKey: ["latest-sms-log"] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
+    },
+    onError: (err: Error) => {
+      toast.error(err.message);
+      void queryClient.invalidateQueries({ queryKey: ["latest-sms-log"] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
     },
   });
 
@@ -122,6 +204,8 @@ function SettingsPage() {
   }
 
   const activeWaterMode = WATER_MODES.find((m) => m.value === waterMode) ?? WATER_MODES[0];
+  const latestSms = latestSmsLogQuery.data;
+  const normalizedDisplay = normalizePhMobile(ownerMobile);
 
   return (
     <form onSubmit={handleSubmit} className="mx-auto max-w-4xl space-y-6">
@@ -142,8 +226,8 @@ function SettingsPage() {
             <Input id="owner-name" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="owner-mobile">Contact Number</Label>
-            <Input id="owner-mobile" value={ownerMobile} onChange={(e) => setOwnerMobile(e.target.value)} placeholder="0917 123 4567" />
+            <Label htmlFor="owner-mobile">Contact Number (+63)</Label>
+            <Input id="owner-mobile" value={ownerMobile} onChange={(e) => setOwnerMobile(e.target.value)} placeholder="+639171234567" />
             {errors["owner_mobile"] && <p className="text-xs text-destructive">{errors["owner_mobile"]}</p>}
           </div>
           <div className="space-y-1.5 sm:col-span-2">
@@ -154,6 +238,111 @@ function SettingsPage() {
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="bh-address">Complete Address</Label>
             <Textarea id="bh-address" value={address} onChange={(e) => setAddress(e.target.value)} rows={2} />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* SMS Notification Settings */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <MessageSquare className="size-5 text-emerald-600" /> SMS Notification Settings (Owner Alerts)
+            </CardTitle>
+            <CardDescription>
+              Automatic Semaphore SMS rent collection alerts sent directly to the owner&apos;s +63 mobile number.
+            </CardDescription>
+          </div>
+          <Badge variant={latestSms?.status === "sent" ? "default" : latestSms?.status === "failed" ? "destructive" : "secondary"}>
+            {latestSms?.status === "sent"
+              ? "Gateway Verified"
+              : latestSms?.status === "failed"
+                ? "Gateway Error / Unconfigured"
+                : "Not Tested Yet"}
+          </Badge>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="sms-mobile">Owner Mobile Number (+63)</Label>
+              <Input
+                id="sms-mobile"
+                value={ownerMobile}
+                onChange={(e) => setOwnerMobile(e.target.value)}
+                placeholder="+639171234567 or 09171234567"
+              />
+              <p className="text-xs text-muted-foreground">
+                Formatted recipient: <span className="font-mono font-medium">{normalizedDisplay || "Invalid / not set"}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div>
+                <p className="text-sm font-medium">SMS Notifications</p>
+                <p className="text-xs text-muted-foreground">Master switch for automated owner SMS</p>
+              </div>
+              <Switch
+                checked={smsPrefs.smsEnabled}
+                onCheckedChange={(v) => setSmsPrefs((p) => ({ ...p, smsEnabled: v }))}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div>
+                <p className="text-sm font-medium">Upcoming Due Reminders</p>
+                <p className="text-xs text-muted-foreground">3 days before rent due date</p>
+              </div>
+              <Switch
+                checked={smsPrefs.upcomingDueEnabled}
+                onCheckedChange={(v) => setSmsPrefs((p) => ({ ...p, upcomingDueEnabled: v }))}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div>
+                <p className="text-sm font-medium">Due Today Reminders</p>
+                <p className="text-xs text-muted-foreground">On the exact due date (Asia/Manila)</p>
+              </div>
+              <Switch
+                checked={smsPrefs.dueTodayEnabled}
+                onCheckedChange={(v) => setSmsPrefs((p) => ({ ...p, dueTodayEnabled: v }))}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div>
+                <p className="text-sm font-medium">Overdue Reminders</p>
+                <p className="text-xs text-muted-foreground">Every 3 days while balance &gt; 0</p>
+              </div>
+              <Switch
+                checked={smsPrefs.overdueEnabled}
+                onCheckedChange={(v) => setSmsPrefs((p) => ({ ...p, overdueEnabled: v }))}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div>
+                <p className="text-sm font-medium">Monthly Collection Summary</p>
+                <p className="text-xs text-muted-foreground">Sent on the 1st day of each month</p>
+              </div>
+              <Switch
+                checked={smsPrefs.monthlySummaryEnabled}
+                onCheckedChange={(v) => setSmsPrefs((p) => ({ ...p, monthlySummaryEnabled: v }))}
+              />
+            </div>
+          </div>
+
+          {latestSms?.status === "failed" && latestSms.error && (
+            <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              Last SMS attempt failed: {latestSms.error}
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <Button type="button" variant="outline" size="sm" disabled={testSmsMutation.isPending} onClick={() => testSmsMutation.mutate()}>
+              <Send className="mr-1.5 size-4" />
+              {testSmsMutation.isPending ? "Sending Test SMS..." : "Test SMS"}
+            </Button>
           </div>
         </CardContent>
       </Card>

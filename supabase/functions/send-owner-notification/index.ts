@@ -37,6 +37,15 @@ function json(status: number, body: unknown) {
   });
 }
 
+function normalizePhMobile(input: string): string {
+  const digits = input.replace(/[^\d+]/g, "");
+  if (/^\+639\d{9}$/.test(digits)) return digits;
+  if (/^639\d{9}$/.test(digits)) return `+${digits}`;
+  if (/^09\d{9}$/.test(digits)) return `+63${digits.slice(1)}`;
+  if (/^9\d{9}$/.test(digits)) return `+63${digits}`;
+  return "";
+}
+
 async function sendWithRetry(fn: () => Promise<Response>, retries = 2): Promise<Response> {
   let lastErr: unknown;
   for (let i = 0; i <= retries; i++) {
@@ -79,18 +88,18 @@ Deno.serve(async (req) => {
   }
 
   const payload = (await req.json()) as NotificationPayload;
-
   const { data: settings } = await admin.from("system_settings").select("*").limit(1).maybeSingle();
+  const { data: ownerProfile } = await admin.from("profiles").select("mobile").limit(1).maybeSingle();
+
   const ownerEmail = settings?.owner_email?.trim() ?? "";
-  const ownerMobile = settings?.owner_mobile?.trim() ?? "";
+  const ownerMobile = normalizePhMobile(settings?.owner_mobile?.trim() || ownerProfile?.mobile?.trim() || "");
   const bhName = settings?.boarding_house_name ?? "ABL Boarding House";
 
-  // Duplicate notification prevention for non-test notifications within the same Manila day
   if (payload.notificationType !== "test" && payload.billingRecordId) {
     const todayPrefix = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
     const { data: existing } = await admin
       .from("notification_logs")
-      .select("id, created_at")
+      .select("id")
       .eq("billing_record_id", payload.billingRecordId)
       .eq("notification_type", payload.notificationType)
       .eq("channel", payload.channel)
@@ -104,25 +113,6 @@ Deno.serve(async (req) => {
   }
 
   const subject = `[${bhName}] ${payload.notificationType.replace(/_/g, " ").toUpperCase()}`;
-  const emailHtml = `
-    <h2>${bhName} — ${payload.notificationType.replace(/_/g, " ")}</h2>
-    <p>${payload.customMessage ?? ""}</p>
-    <ul>
-      <li><strong>Renter:</strong> ${payload.renterName ?? "—"}</li>
-      <li><strong>Room:</strong> ${payload.roomNumber ?? "—"}</li>
-      <li><strong>Billing Period:</strong> ${payload.billingPeriod ?? "—"}</li>
-      <li><strong>Due Date:</strong> ${payload.dueDate ?? "—"}</li>
-      <li><strong>Monthly Rent:</strong> ₱${Number(payload.monthlyRent ?? 0).toFixed(2)}</li>
-      <li><strong>Electricity:</strong> ${Number(payload.electricityKwh ?? 0)} kWh (₱${Number(payload.electricityCharge ?? 0).toFixed(2)})</li>
-      <li><strong>Water Charge:</strong> ₱${Number(payload.waterCharge ?? 0).toFixed(2)}</li>
-      <li><strong>Previous Balance:</strong> ₱${Number(payload.previousBalance ?? 0).toFixed(2)}</li>
-      <li><strong>Total Amount Due:</strong> ₱${Number(payload.totalAmountDue ?? 0).toFixed(2)}</li>
-    </ul>
-  `;
-
-  const smsText =
-    payload.customMessage ??
-    `${bhName}: ${payload.renterName ?? "Renter"} (Rm ${payload.roomNumber ?? "—"}) Due ${payload.dueDate ?? "—"} Total PHP ${Number(payload.totalAmountDue ?? 0).toFixed(2)}.`;
 
   if (payload.channel === "email") {
     const resendKey = Deno.env.get("RESEND_API_KEY") ?? "";
@@ -141,6 +131,22 @@ Deno.serve(async (req) => {
       });
       return json(400, { ok: false, error: errMsg });
     }
+
+    const emailHtml = `
+      <h2>${bhName} — ${payload.notificationType.replace(/_/g, " ")}</h2>
+      <p>${payload.customMessage ?? ""}</p>
+      <ul>
+        <li><strong>Renter:</strong> ${payload.renterName ?? "—"}</li>
+        <li><strong>Room:</strong> ${payload.roomNumber ?? "—"}</li>
+        <li><strong>Billing Period:</strong> ${payload.billingPeriod ?? "—"}</li>
+        <li><strong>Due Date:</strong> ${payload.dueDate ?? "—"}</li>
+        <li><strong>Monthly Rent:</strong> ₱${Number(payload.monthlyRent ?? 0).toFixed(2)}</li>
+        <li><strong>Electricity:</strong> ${Number(payload.electricityKwh ?? 0)} kWh (₱${Number(payload.electricityCharge ?? 0).toFixed(2)})</li>
+        <li><strong>Water Charge:</strong> ₱${Number(payload.waterCharge ?? 0).toFixed(2)}</li>
+        <li><strong>Previous Balance:</strong> ₱${Number(payload.previousBalance ?? 0).toFixed(2)}</li>
+        <li><strong>Total Amount Due:</strong> ₱${Number(payload.totalAmountDue ?? 0).toFixed(2)}</li>
+      </ul>
+    `;
 
     const res = await sendWithRetry(() =>
       fetch("https://api.resend.com/emails", {
@@ -166,17 +172,23 @@ Deno.serve(async (req) => {
     return json(ok ? 200 : 502, { ok, details: bodyText });
   }
 
-  // SMS via Semaphore
+  // SMS via Semaphore Philippines API -> Always sent to OWNER'S mobile number
   const semaphoreKey = Deno.env.get("SEMAPHORE_API_KEY") ?? "";
   const senderName = Deno.env.get("SEMAPHORE_SENDER_NAME") ?? "ABL";
+  const smsText =
+    payload.customMessage ??
+    `ABL BOARDING HOUSE ALERT\n\nTest SMS to Owner (${ownerMobile || "unconfigured"}).\nSMS rent collection alerts are active.`;
+
   if (!semaphoreKey || !ownerMobile) {
-    const errMsg = !semaphoreKey ? "SEMAPHORE_API_KEY secret is not configured." : "Owner mobile number is not configured.";
+    const errMsg = !semaphoreKey
+      ? "SEMAPHORE_API_KEY secret is not configured in Supabase Edge Function secrets."
+      : "Owner Philippine mobile number (+639XXXXXXXXX) is not configured.";
     await admin.from("notification_logs").insert({
       renter_id: payload.renterId ?? null,
       billing_record_id: payload.billingRecordId ?? null,
       channel: "sms",
       notification_type: payload.notificationType,
-      subject,
+      subject: `SMS to ${ownerMobile || "owner"}`,
       message: smsText,
       status: "failed",
       error: errMsg,
@@ -204,12 +216,12 @@ Deno.serve(async (req) => {
     billing_record_id: payload.billingRecordId ?? null,
     channel: "sms",
     notification_type: payload.notificationType,
-    subject,
+    subject: `SMS to ${ownerMobile}`,
     message: smsText,
     status: ok ? "sent" : "failed",
     sent_at: ok ? new Date().toISOString() : null,
     error: ok ? null : bodyText,
   });
 
-  return json(ok ? 200 : 502, { ok, details: bodyText });
+  return json(ok ? 200 : 502, { ok, recipient: ownerMobile, details: bodyText });
 });

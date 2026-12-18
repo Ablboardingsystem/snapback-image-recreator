@@ -79,6 +79,12 @@
   --color-royal: var(--royal);
   --color-royal-soft: var(--royal-soft);
   --color-tint: var(--tint);
+  --color-scene-foreground: var(--scene-foreground);
+  --color-scene-muted: var(--scene-muted);
+  --color-scene-line: var(--scene-line);
+  --color-scene-field: var(--scene-field);
+  --color-scene-danger: var(--scene-danger);
+  --color-scene-success: var(--scene-success);
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --shadow-card: var(--shadow-card-value);
   --shadow-lift: var(--shadow-lift-value);
@@ -91,6 +97,13 @@
   --royal: oklch(0.561 0.197 263.8);
   --royal-soft: oklch(0.655 0.156 262.5);
   --tint: oklch(0.954 0.019 266);
+  /* Text and fields on the always-navy splash and sign-in scene. */
+  --scene-foreground: oklch(0.985 0.005 265);
+  --scene-muted: oklch(0.83 0.035 266);
+  --scene-line: oklch(1 0 0 / 16%);
+  --scene-field: oklch(1 0 0 / 7%);
+  --scene-danger: oklch(0.82 0.11 20);
+  --scene-success: oklch(0.84 0.13 160);
   --background: oklch(0.976 0.007 268.5);
   --foreground: oklch(0.245 0.039 264.4);
   --card: oklch(1 0 0);

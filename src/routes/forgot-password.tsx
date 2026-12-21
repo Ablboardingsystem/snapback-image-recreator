@@ -37,7 +37,7 @@ function ForgotPasswordPage() {
     setError("");
     setLoading(true);
     const { error: sendError } = await supabase.auth.resetPasswordForEmail(parsed.data.email, {
-      redirectTo: `${window.location.origin}/reset-password`,
+      redirectTo: `${window.location.origin}${import.meta.env.BASE_URL.replace(/\/+$/, "")}/reset-password`,
     });
     setLoading(false);
     if (sendError) {

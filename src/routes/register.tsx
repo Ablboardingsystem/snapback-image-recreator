@@ -47,7 +47,7 @@ function RegisterPage() {
       email: parsed.data.email,
       password: parsed.data.password,
       options: {
-        emailRedirectTo: `${window.location.origin}/verify-email`,
+        emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL.replace(/\/+$/, "")}/verify-email`,
         data: { full_name: parsed.data.full_name, mobile: parsed.data.mobile },
       },
     });

@@ -53,7 +53,7 @@ function VerifyEmailPage() {
     }
     void supabase.auth.getSession().then(({ data }) => {
       const user = data.session?.user;
-      if (user?.email) setEmail((current) => current || (user.email ?? ""));
+      if (user?.email) setEmail((current: string) => current || (user.email ?? ""));
       setStatus(user?.email_confirmed_at ? "verified" : "pending");
     });
   }, []);
@@ -76,7 +76,7 @@ function VerifyEmailPage() {
     const { error } = await supabase.auth.resend({
       type: "signup",
       email: parsed.data.email,
-      options: { emailRedirectTo: `${window.location.origin}/verify-email` },
+      options: { emailRedirectTo: `${window.location.origin}${import.meta.env.BASE_URL.replace(/\/+$/, "")}/verify-email` },
     });
     setSending(false);
     if (error) {

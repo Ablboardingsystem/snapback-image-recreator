@@ -19,6 +19,7 @@ import { Route as VerifyEmailRouteImport } from './routes/verify-email'
 import { Route as AppBillingRouteImport } from './routes/_app/billing'
 import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppElectricityMetersRouteImport } from './routes/_app/electricity-meters'
+import { Route as AppMaintenanceRouteImport } from './routes/_app/maintenance'
 import { Route as AppNotificationsRouteImport } from './routes/_app/notifications'
 import { Route as AppPaymentsRouteImport } from './routes/_app/payments'
 import { Route as AppReceiptsRouteImport } from './routes/_app/receipts'
@@ -77,6 +78,11 @@ const AppElectricityMetersRoute = AppElectricityMetersRouteImport.update({
   path: '/electricity-meters',
   getParentRoute: () => AppRoute,
 } as any)
+const AppMaintenanceRoute = AppMaintenanceRouteImport.update({
+  id: '/maintenance',
+  path: '/maintenance',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppNotificationsRoute = AppNotificationsRouteImport.update({
   id: '/notifications',
   path: '/notifications',
@@ -128,6 +134,7 @@ export interface FileRoutesByFullPath {
   '/billing': typeof AppBillingRoute
   '/dashboard': typeof AppDashboardRoute
   '/electricity-meters': typeof AppElectricityMetersRoute
+  '/maintenance': typeof AppMaintenanceRoute
   '/notifications': typeof AppNotificationsRoute
   '/payments': typeof AppPaymentsRoute
   '/receipts': typeof AppReceiptsRoute
@@ -147,6 +154,7 @@ export interface FileRoutesByTo {
   '/billing': typeof AppBillingRoute
   '/dashboard': typeof AppDashboardRoute
   '/electricity-meters': typeof AppElectricityMetersRoute
+  '/maintenance': typeof AppMaintenanceRoute
   '/notifications': typeof AppNotificationsRoute
   '/payments': typeof AppPaymentsRoute
   '/receipts': typeof AppReceiptsRoute
@@ -168,6 +176,7 @@ export interface FileRoutesById {
   '/_app/billing': typeof AppBillingRoute
   '/_app/dashboard': typeof AppDashboardRoute
   '/_app/electricity-meters': typeof AppElectricityMetersRoute
+  '/_app/maintenance': typeof AppMaintenanceRoute
   '/_app/notifications': typeof AppNotificationsRoute
   '/_app/payments': typeof AppPaymentsRoute
   '/_app/receipts': typeof AppReceiptsRoute
@@ -189,6 +198,7 @@ export interface FileRouteTypes {
     | '/billing'
     | '/dashboard'
     | '/electricity-meters'
+    | '/maintenance'
     | '/notifications'
     | '/payments'
     | '/receipts'
@@ -208,6 +218,7 @@ export interface FileRouteTypes {
     | '/billing'
     | '/dashboard'
     | '/electricity-meters'
+    | '/maintenance'
     | '/notifications'
     | '/payments'
     | '/receipts'
@@ -228,6 +239,7 @@ export interface FileRouteTypes {
     | '/_app/billing'
     | '/_app/dashboard'
     | '/_app/electricity-meters'
+    | '/_app/maintenance'
     | '/_app/notifications'
     | '/_app/payments'
     | '/_app/receipts'
@@ -320,6 +332,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppElectricityMetersRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/maintenance': {
+      id: '/_app/maintenance'
+      path: '/maintenance'
+      fullPath: '/maintenance'
+      preLoaderRoute: typeof AppMaintenanceRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/notifications': {
       id: '/_app/notifications'
       path: '/notifications'
@@ -383,6 +402,7 @@ interface AppRouteChildren {
   AppBillingRoute: typeof AppBillingRoute
   AppDashboardRoute: typeof AppDashboardRoute
   AppElectricityMetersRoute: typeof AppElectricityMetersRoute
+  AppMaintenanceRoute: typeof AppMaintenanceRoute
   AppNotificationsRoute: typeof AppNotificationsRoute
   AppPaymentsRoute: typeof AppPaymentsRoute
   AppReceiptsRoute: typeof AppReceiptsRoute
@@ -397,6 +417,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppBillingRoute: AppBillingRoute,
   AppDashboardRoute: AppDashboardRoute,
   AppElectricityMetersRoute: AppElectricityMetersRoute,
+  AppMaintenanceRoute: AppMaintenanceRoute,
   AppNotificationsRoute: AppNotificationsRoute,
   AppPaymentsRoute: AppPaymentsRoute,
   AppReceiptsRoute: AppReceiptsRoute,

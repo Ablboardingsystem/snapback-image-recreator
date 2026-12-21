@@ -16,6 +16,13 @@ import {
   matchesPaymentCollectionFilter,
 } from "@/lib/billing-engine";
 import { greetingFor } from "@/lib/format";
+import {
+  BACKUP_APP_NAME,
+  BACKUP_SCHEMA_VERSION,
+  RESTORE_DEPENDENCY_ORDER,
+  stripSensitiveKeys,
+  validateBackupPayload,
+} from "@/lib/maintenance";
 
 describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Alerts & Email", () => {
   describe("Billing & Utilities", () => {
@@ -242,6 +249,47 @@ describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Aler
       );
       expect(edgeFn).toContain("Collection reminder skipped for settled/void bill");
       expect(edgeFn).toContain("Duplicate notification prevented for today");
+    });
+  });
+
+  describe("Part 1 Scenarios A-D & Part 2 Maintenance", () => {
+    it("Scenario A & B: Move-in Nov 21 -> due Dec 21 and Jan 21", () => {
+      const dec = getLatestAnniversaryOnOrBefore("2026-11-21", "2026-12-21");
+      expect(dec).toEqual({ anniversaryDate: "2026-12-21", isExactDueDate: true });
+      expect(getBillingPeriodForDueDate("2026-12-21").billingPeriodKey).toBe("2026-12-01");
+
+      const jan = getLatestAnniversaryOnOrBefore("2026-11-21", "2027-01-21");
+      expect(jan).toEqual({ anniversaryDate: "2027-01-21", isExactDueDate: true });
+      expect(getBillingPeriodForDueDate("2027-01-21").billingPeriodKey).toBe("2027-01-01");
+    });
+
+    it("strips sensitive keys from backup rows and validates/rejects backup payloads", () => {
+      const cleaned = stripSensitiveKeys({
+        id: "r1",
+        full_name: "Juan",
+        service_role_key: "secret",
+        api_key: "secret2",
+        password_hash: "secret3",
+      });
+      expect(cleaned).toEqual({ id: "r1", full_name: "Juan" });
+
+      const invalid = validateBackupPayload({ metadata: { appName: "Wrong" }, tables: {} });
+      expect(invalid.validation.valid).toBe(false);
+      expect(invalid.validation.errors.length).toBeGreaterThan(0);
+
+      const validTables = Object.fromEntries(RESTORE_DEPENDENCY_ORDER.map((t) => [t, []]));
+      const validCounts = Object.fromEntries(RESTORE_DEPENDENCY_ORDER.map((t) => [t, 0]));
+      const valid = validateBackupPayload({
+        metadata: {
+          appName: BACKUP_APP_NAME,
+          schemaVersion: BACKUP_SCHEMA_VERSION,
+          createdAtIso: "2026-12-21T03:00:00.000Z",
+          createdAtManila: "Dec 21, 2026",
+          recordCounts: validCounts,
+        },
+        tables: validTables,
+      });
+      expect(valid.validation.valid).toBe(true);
     });
   });
 });

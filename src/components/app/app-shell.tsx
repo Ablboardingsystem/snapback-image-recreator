@@ -5,6 +5,7 @@ import {
   Bell,
   ChevronRight,
   CreditCard,
+  Database,
   DoorClosed,
   Droplets,
   FileText,
@@ -53,6 +54,7 @@ type NavItem = {
     | "/receipts"
     | "/reports"
     | "/notifications"
+    | "/maintenance"
     | "/settings";
   icon: typeof LayoutDashboard;
 };
@@ -97,6 +99,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: "SYSTEM",
     items: [
       { label: "Notifications", to: "/notifications", icon: Bell },
+      { label: "Maintenance", to: "/maintenance", icon: Database },
       { label: "Settings", to: "/settings", icon: Settings },
     ],
   },
@@ -113,6 +116,7 @@ const ROUTE_META: Record<string, { title: string; section: string }> = {
   "/receipts": { title: "Receipts", section: "Financial Management" },
   "/reports": { title: "Reports", section: "Analytics" },
   "/notifications": { title: "Notifications", section: "System" },
+  "/maintenance": { title: "Maintenance", section: "System" },
   "/settings": { title: "Settings", section: "System" },
 };
 

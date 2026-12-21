@@ -36,6 +36,12 @@ import {
   fetchWaterMeterReadings,
 } from "@/lib/renter-prefs";
 import { WATER_MODES } from "@/lib/settings";
+import {
+  computeUtilityChargeStatus,
+  partitionUtilityChargesForBilling,
+  type LinkedBillInfo,
+  type UtilityReadingForBilling,
+} from "@/lib/utility-billing";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/billing")({
@@ -69,6 +75,16 @@ interface PreparedBreakdown {
   waterRateUsed: number;
   waterAmountOverride: number | null;
   waterMeterReadingId: string | null;
+  newElectricityCharges: UtilityReadingForBilling[];
+  outstandingElectricityCharges: UtilityReadingForBilling[];
+  outstandingWaterCharges: Array<{
+    billId: string;
+    billNumber: string;
+    readingDate: string;
+    originalCharge: number;
+    amountPaid: number;
+    remainingBalance: number;
+  }>;
   warnings: string[];
   duplicateExists: boolean;
   breakdown: BillCalculationResult;
@@ -235,6 +251,7 @@ function BillingPage() {
 
     let meterReading: {
       id: string;
+      reading_date: string;
       previous_reading: number;
       current_reading: number;
       consumption_kwh: number | null;
@@ -242,35 +259,73 @@ function BillingPage() {
       amount: number;
     } | null = null;
     let latestClosingReading = 0;
+    let newElectricityCharges: UtilityReadingForBilling[] = [];
+    let outstandingElectricityCharges: UtilityReadingForBilling[] = [];
 
     if (meterId) {
       const { data: allReadings } = await supabase
         .from("meter_readings")
-        .select("id, billing_period, previous_reading, current_reading, consumption_kwh, rate_per_kwh, amount")
+        .select(
+          "id, billing_period, reading_date, previous_reading, current_reading, consumption_kwh, rate_per_kwh, amount, notes, billing_items(id, billing_records(id, bill_number, due_date, total_amount, amount_paid, balance, status, payments(amount, payment_date, notes)))",
+        )
         .eq("meter_id", meterId)
-        .order("billing_period", { ascending: false });
+        .order("reading_date", { ascending: false });
 
-      const readingRow = (allReadings ?? []).find((r) => r.billing_period === periodKey) ?? null;
-      const latestAny = (allReadings ?? [])[0] ?? null;
+      const typedReadings = (allReadings ?? []) as unknown as Array<{
+        id: string;
+        billing_period: string;
+        reading_date: string;
+        previous_reading: number;
+        current_reading: number;
+        consumption_kwh: number | null;
+        rate_per_kwh: number;
+        amount: number;
+        notes: string;
+        billing_items: Array<{ id: string; billing_records: LinkedBillInfo | null }>;
+      }>;
+
+      const latestAny = typedReadings[0] ?? null;
       if (latestAny) {
         latestClosingReading = Number(latestAny.current_reading ?? 0);
       }
 
-      if (readingRow) {
-        const { data: usedItem } = await supabase
-          .from("billing_items")
-          .select("id, billing_records!inner(status, renter_id)")
-          .eq("meter_reading_id", readingRow.id)
-          .neq("billing_records.status", "void")
-          .limit(1);
-
-        const activeInRoom = (assignmentsQuery.data ?? []).filter((a) => a.room_id === assign.room_id).length || 1;
-        if (usedItem && usedItem.length > 0 && activeInRoom === 1) {
-          warnings.push("The electricity meter reading for this period has already been billed.");
-        } else {
-          meterReading = readingRow;
+      const tracked: UtilityReadingForBilling[] = typedReadings.map((r) => {
+        const linkedBill =
+          (r.billing_items ?? []).find((bi) => bi.billing_records && bi.billing_records.status !== "void")
+            ?.billing_records ?? null;
+        let metaDue: string | null = null;
+        try {
+          const parsed = JSON.parse(r.notes || "{}") as { dueDate?: string };
+          metaDue = parsed.dueDate ?? null;
+        } catch {
+          metaDue = null;
         }
-      }
+        return {
+          id: r.id,
+          meterOrRoomLabel: meterNumber,
+          readingDate: r.reading_date,
+          previousReading: Number(r.previous_reading),
+          currentReading: Number(r.current_reading),
+          consumption: Number(r.consumption_kwh ?? 0),
+          rate: Number(r.rate_per_kwh),
+          amount: Number(r.amount),
+          tracking: computeUtilityChargeStatus({
+            chargeAmount: Number(r.amount),
+            dueDate: metaDue || r.reading_date,
+            linkedBill,
+          }),
+        };
+      });
+
+      const partitioned = partitionUtilityChargesForBilling(tracked);
+      newElectricityCharges = partitioned.newCharges;
+      outstandingElectricityCharges = partitioned.outstandingCharges;
+
+      const periodMatch = typedReadings.find((r) => r.billing_period === periodKey) ?? null;
+      const firstNew = newElectricityCharges[0]
+        ? typedReadings.find((r) => r.id === newElectricityCharges[0]?.id) ?? null
+        : null;
+      meterReading = firstNew ?? periodMatch;
     } else {
       warnings.push("No electricity meter is assigned to this room. Assign a meter in Rooms or Electricity Meters.");
     }
@@ -279,9 +334,9 @@ function BillingPage() {
     const defaultCurr = meterReading ? Number(meterReading.current_reading) : latestClosingReading;
     const defaultRate = Number(meterReading?.rate_per_kwh ?? s?.electricity_rate ?? 0);
 
-    if (meterId && !meterReading) {
+    if (meterId && newElectricityCharges.length === 0) {
       warnings.push(
-        `No closing reading saved yet for this period. Previous reading loaded (${formatNumber(defaultPrev)} kWh) — enter the Current Reading below.`,
+        `No unbilled closing reading found yet. Previous reading loaded (${formatNumber(defaultPrev)} kWh) — enter the Current Reading below.`,
       );
     }
 
@@ -330,7 +385,7 @@ function BillingPage() {
     const [{ data: prevBills }, { count: totalPriorBills }] = await Promise.all([
       supabase
         .from("billing_records")
-        .select("balance")
+        .select("id, bill_number, billing_period, due_date, water_amount, total_amount, amount_paid, balance, status, payments(amount, payment_date, notes)")
         .eq("renter_id", assign.renter_id)
         .in("status", ["unpaid", "partial", "overdue"])
         .neq("billing_period", periodKey),
@@ -345,6 +400,27 @@ function BillingPage() {
       (prevBills ?? []).reduce((sum, b) => sum + Math.max(0, Number(b.balance ?? 0)), 0) +
       ((totalPriorBills ?? 0) === 0 ? renterPrefs.initialBalance : 0);
 
+    const outstandingWaterCharges = (prevBills ?? [])
+      .filter((b) => Number(b.water_amount ?? 0) > 0)
+      .map((b) => {
+        const tracking = computeUtilityChargeStatus({
+          chargeAmount: Number(b.water_amount),
+          dueDate: b.due_date,
+          linkedBill: b as unknown as LinkedBillInfo,
+        });
+        return {
+          billId: b.id,
+          billNumber: b.bill_number,
+          readingDate: b.billing_period,
+          originalCharge: tracking.amount,
+          amountPaid: tracking.amountPaid,
+          remainingBalance: tracking.remainingBalance,
+        };
+      })
+      .filter((w) => w.remainingBalance > 0);
+
+    const uninvoicedElecTotal = newElectricityCharges.reduce((s, r) => s + r.amount, 0);
+    const uninvoicedElecKwh = newElectricityCharges.reduce((s, r) => s + r.consumption, 0);
     const elecCalc = computeElectricityReading({
       previousReading: defaultPrev,
       currentReading: defaultCurr,
@@ -353,9 +429,9 @@ function BillingPage() {
 
     const breakdown = computeMonthlyBillBreakdown({
       monthlyRent: Number(assign.monthly_rent),
-      electricityKwh: elecCalc.consumptionKwh,
+      electricityKwh: newElectricityCharges.length > 1 ? uninvoicedElecKwh : elecCalc.consumptionKwh,
       electricityRate: defaultRate,
-      electricityAmountOverride: meterReading ? Number(meterReading.amount) : elecCalc.amount,
+      electricityAmountOverride: newElectricityCharges.length > 1 ? uninvoicedElecTotal : elecCalc.amount,
       waterMode: effectiveWaterMode,
       waterRate: effectiveWaterRate,
       waterAmountOverride,
@@ -392,11 +468,14 @@ function BillingPage() {
       electricityPrev: defaultPrev,
       electricityCurr: defaultCurr,
       electricityRate: defaultRate,
-      electricityMeterReadingId: meterReading?.id ?? null,
+      electricityMeterReadingId: newElectricityCharges[0]?.id ?? null,
       activeOccupantsInRoom: activeInRoom,
       waterRateUsed: effectiveWaterRate,
       waterAmountOverride,
       waterMeterReadingId,
+      newElectricityCharges,
+      outstandingElectricityCharges,
+      outstandingWaterCharges,
       warnings,
       duplicateExists: Boolean(existingBill),
       breakdown,
@@ -1093,45 +1172,71 @@ function BillingPage() {
 
               <div className="space-y-2 text-sm">
                 <div className="flex justify-between">
-                  <span>Monthly Room Rent</span>
+                  <span>A. Monthly Room Rent</span>
                   <span className="font-medium">{formatPeso(prepared.breakdown.rentAmount)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">
-                    Electricity ({formatNumber(prepared.breakdown.electricityKwh)} kWh @{" "}
+                    B. New Electricity Charges ({prepared.meterNumber} · {formatNumber(prepared.breakdown.electricityKwh)} kWh @{" "}
                     {formatPeso(prepared.breakdown.electricityRate)}/kWh)
                   </span>
                   <span className="font-medium">{formatPeso(prepared.breakdown.electricityAmount)}</span>
                 </div>
+                {prepared.outstandingElectricityCharges.length > 0 && (
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs space-y-1">
+                    <p className="font-semibold text-amber-700 dark:text-amber-300">
+                      C. Outstanding Electricity (Already Invoiced — Not Duplicated)
+                    </p>
+                    {prepared.outstandingElectricityCharges.map((oe) => (
+                      <div key={oe.id} className="flex justify-between text-muted-foreground">
+                        <span>
+                          Reading {formatShortDate(oe.readingDate)} (Orig: {formatPeso(oe.amount)}, Paid: {formatPeso(oe.tracking.amountPaid)})
+                        </span>
+                        <span className="font-semibold text-foreground">{formatPeso(oe.tracking.remainingBalance)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">
-                    Water ({prepared.waterModeLabel}: {prepared.waterCalculationNote})
+                    D. New Water Charges ({prepared.waterModeLabel}: {prepared.waterCalculationNote})
                   </span>
                   <span className="font-medium">{formatPeso(prepared.breakdown.waterAmount)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">
-                    Internet Fee ({prepared.internetBillingType === "separate" ? "Separate Charge" : "Included in Rent"})
-                  </span>
-                  <span className="font-medium">{formatPeso(prepared.breakdown.internetAmount)}</span>
-                </div>
-                {prepared.breakdown.otherAmount !== 0 && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Other Authorized Charges</span>
-                    <span className="font-medium">{formatPeso(prepared.breakdown.otherAmount)}</span>
+                {prepared.outstandingWaterCharges.length > 0 && (
+                  <div className="rounded-md border border-sky-500/30 bg-sky-500/5 p-2.5 text-xs space-y-1">
+                    <p className="font-semibold text-sky-700 dark:text-sky-300">
+                      E. Outstanding Water (Already Invoiced — Not Duplicated)
+                    </p>
+                    {prepared.outstandingWaterCharges.map((ow) => (
+                      <div key={ow.billId} className="flex justify-between text-muted-foreground">
+                        <span>
+                          {ow.billNumber} · {formatShortDate(ow.readingDate)} (Orig: {formatPeso(ow.originalCharge)}, Paid: {formatPeso(ow.amountPaid)})
+                        </span>
+                        <span className="font-semibold text-foreground">{formatPeso(ow.remainingBalance)}</span>
+                      </div>
+                    ))}
                   </div>
                 )}
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">
+                    F. Internet & Other Charges ({prepared.internetBillingType === "separate" ? "Internet Separate" : "Internet Included"})
+                  </span>
+                  <span className="font-medium">
+                    {formatPeso(prepared.breakdown.internetAmount + prepared.breakdown.otherAmount)}
+                  </span>
+                </div>
 
                 <div className="border-t border-border pt-2 flex justify-between font-semibold">
-                  <span>Subtotal (Current Cycle)</span>
+                  <span>Subtotal (New Cycle Charges)</span>
                   <span>{formatPeso(prepared.breakdown.subtotalAmount)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Previous Outstanding Balance</span>
+                  <span className="text-muted-foreground">Previous Outstanding Balance (Includes C & E)</span>
                   <span className="font-medium">{formatPeso(prepared.breakdown.previousBalance)}</span>
                 </div>
                 <div className="border-t border-border pt-2 flex justify-between text-base font-extrabold text-primary">
-                  <span>Total Amount Due</span>
+                  <span>G. GRAND TOTAL PAYABLE</span>
                   <span>{formatPeso(prepared.breakdown.totalAmount)}</span>
                 </div>
               </div>

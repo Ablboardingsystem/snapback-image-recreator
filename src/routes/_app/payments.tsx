@@ -306,6 +306,10 @@ function PaymentsPage() {
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
       void queryClient.invalidateQueries({ queryKey: ["receipts-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["meter-readings"] });
+      void queryClient.invalidateQueries({ queryKey: ["water-meter-readings"] });
+      void queryClient.invalidateQueries({ queryKey: ["water-bills"] });
+      void queryClient.invalidateQueries({ queryKey: ["electricity-meters"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
     },
@@ -369,6 +373,10 @@ function PaymentsPage() {
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
       void queryClient.invalidateQueries({ queryKey: ["receipts-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["meter-readings"] });
+      void queryClient.invalidateQueries({ queryKey: ["water-meter-readings"] });
+      void queryClient.invalidateQueries({ queryKey: ["water-bills"] });
+      void queryClient.invalidateQueries({ queryKey: ["electricity-meters"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
     },
     onError: (err: Error) => toast.error(err.message),

@@ -23,7 +23,9 @@ export interface WaterMeterReadingRecord {
   id: string;
   roomId: string;
   billingPeriod: string;
+  previousReadingDate: string;
   readingDate: string;
+  dueDate: string;
   previousReading: number;
   currentReading: number;
   consumption: number;
@@ -126,7 +128,9 @@ export async function fetchWaterMeterReadings(): Promise<WaterMeterReadingRecord
       id: row.id,
       roomId: String(d["roomId"] ?? row.entity_id ?? ""),
       billingPeriod: String(d["billingPeriod"] ?? ""),
+      previousReadingDate: String(d["previousReadingDate"] ?? ""),
       readingDate: String(d["readingDate"] ?? ""),
+      dueDate: String(d["dueDate"] ?? ""),
       previousReading: Number(d["previousReading"] ?? 0),
       currentReading: Number(d["currentReading"] ?? 0),
       consumption: Number(d["consumption"] ?? 0),

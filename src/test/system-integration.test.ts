@@ -31,6 +31,11 @@ import {
   stripSensitiveKeys,
   validateBackupPayload,
 } from "@/lib/maintenance";
+import {
+  computeUtilityChargeStatus,
+  partitionUtilityChargesForBilling,
+  validateReadingDates,
+} from "@/lib/utility-billing";
 
 describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Alerts & Email", () => {
   describe("Billing & Utilities", () => {
@@ -499,5 +504,158 @@ describe("Automatic Electricity Billing & Meter Reading Validation", () => {
         existingReadings: existing,
       }),
     ).toThrow("succeeding period previous reading");
+  });
+});
+
+describe("Electricity & Water Payment Status & Outstanding Synchronization (Tests A-J)", () => {
+  it("Test A & B: Nov 20 prev 10 -> Dec 21 curr 20 at ₱13 = ₱130, appears in Billing even after Dec 20 due date", () => {
+    validateReadingDates("2026-11-20", "2026-12-21");
+    expect(() => validateReadingDates("2026-12-21", "2026-12-21")).toThrow(
+      "Current reading date must be later than previous reading date.",
+    );
+
+    const calc = computeElectricityReading({ previousReading: 10, currentReading: 20, ratePerKwh: 13 });
+    expect(calc.consumptionKwh).toBe(10);
+    expect(calc.amount).toBe(130);
+
+    const tracking = computeUtilityChargeStatus({
+      chargeAmount: 130,
+      dueDate: "2026-12-20",
+      linkedBill: null,
+      todayIso: "2026-12-21",
+    });
+    expect(tracking.status).toBe("overdue");
+    expect(tracking.isInvoiced).toBe(false);
+
+    const partitioned = partitionUtilityChargesForBilling([
+      {
+        id: "mr-1",
+        meterOrRoomLabel: "ELEC102",
+        readingDate: "2026-12-21",
+        previousReading: 10,
+        currentReading: 20,
+        consumption: 10,
+        rate: 13,
+        amount: 130,
+        tracking,
+      },
+    ]);
+    expect(partitioned.newCharges).toHaveLength(1);
+    expect(partitioned.newTotal).toBe(130);
+  });
+
+  it("Test C, D, E, F, G, I, J: Tracks unpaid -> partial -> paid (with Date Paid) -> excluded -> reversed", () => {
+    // Test C & D: Invoiced unpaid charge remains in outstandingCharges, not duplicated in newCharges
+    const unpaidBill = {
+      id: "b-1",
+      bill_number: "INV-001",
+      due_date: "2026-12-20",
+      total_amount: 1000,
+      amount_paid: 0,
+      balance: 1000,
+      status: "unpaid",
+      payments: [],
+    };
+    const unpaidTrack = computeUtilityChargeStatus({
+      chargeAmount: 130,
+      dueDate: "2026-12-20",
+      linkedBill: unpaidBill,
+      todayIso: "2026-12-21",
+    });
+    expect(unpaidTrack.status).toBe("overdue");
+    expect(unpaidTrack.datePaid).toBeNull();
+    expect(unpaidTrack.remainingBalance).toBe(130);
+
+    const partUnpaid = partitionUtilityChargesForBilling([
+      {
+        id: "mr-1",
+        meterOrRoomLabel: "ELEC102",
+        readingDate: "2026-12-21",
+        previousReading: 10,
+        currentReading: 20,
+        consumption: 10,
+        rate: 13,
+        amount: 130,
+        tracking: unpaidTrack,
+      },
+    ]);
+    expect(partUnpaid.newCharges).toHaveLength(0);
+    expect(partUnpaid.outstandingCharges).toHaveLength(1);
+
+    // Test G: Partial payment keeps remaining balance open
+    const partialBill = {
+      ...unpaidBill,
+      amount_paid: 500,
+      balance: 500,
+      status: "partial",
+      payments: [{ amount: 500, payment_date: "2026-12-21T10:00:00Z", notes: "" }],
+    };
+    const partialTrack = computeUtilityChargeStatus({
+      chargeAmount: 130,
+      dueDate: "2026-12-20",
+      linkedBill: partialBill,
+      todayIso: "2026-12-21",
+    });
+    expect(partialTrack.status).toBe("partial");
+    expect(partialTrack.amountPaid).toBe(65);
+    expect(partialTrack.remainingBalance).toBe(65);
+    expect(partialTrack.datePaid).toBeNull();
+
+    // Test E & F: Full payment sets Paid + actual Date Paid and excludes from future Billing
+    const paidBill = {
+      ...unpaidBill,
+      amount_paid: 1000,
+      balance: 0,
+      status: "paid",
+      payments: [
+        { amount: 500, payment_date: "2026-12-21T10:00:00Z", notes: "" },
+        { amount: 500, payment_date: "2026-12-22T14:30:00Z", notes: "" },
+      ],
+    };
+    const paidTrack = computeUtilityChargeStatus({
+      chargeAmount: 130,
+      dueDate: "2026-12-20",
+      linkedBill: paidBill,
+      todayIso: "2026-12-23",
+    });
+    expect(paidTrack.status).toBe("paid");
+    expect(paidTrack.remainingBalance).toBe(0);
+    expect(paidTrack.datePaid).toBe("2026-12-22T14:30:00Z");
+
+    const partPaid = partitionUtilityChargesForBilling([
+      {
+        id: "mr-1",
+        meterOrRoomLabel: "ELEC102",
+        readingDate: "2026-12-21",
+        previousReading: 10,
+        currentReading: 20,
+        consumption: 10,
+        rate: 13,
+        amount: 130,
+        tracking: paidTrack,
+      },
+    ]);
+    expect(partPaid.newCharges).toHaveLength(0);
+    expect(partPaid.outstandingCharges).toHaveLength(0);
+
+    // Test J: Reversed payment restores overdue/unpaid status and clears Date Paid
+    const reversedBill = {
+      ...unpaidBill,
+      amount_paid: 0,
+      balance: 1000,
+      status: "overdue",
+      payments: [
+        { amount: 1000, payment_date: "2026-12-22T14:30:00Z", notes: "[REVERSED] 2026-12-23" },
+      ],
+    };
+    const reversedTrack = computeUtilityChargeStatus({
+      chargeAmount: 130,
+      dueDate: "2026-12-20",
+      linkedBill: reversedBill,
+      todayIso: "2026-12-23",
+    });
+    expect(reversedTrack.status).toBe("overdue");
+    expect(reversedTrack.remainingBalance).toBe(130);
+    expect(reversedTrack.datePaid).toBeNull();
   });
 });

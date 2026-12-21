@@ -20,9 +20,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { supabase } from "@/integrations/supabase/client";
-import { formatShortDate } from "@/lib/billing-dates";
+import { formatShortDate, getNextDueDate } from "@/lib/billing-dates";
 import type { WaterBillingMode } from "@/lib/billing-engine";
-import { formatNumber, formatPeso } from "@/lib/format";
+import { formatNumber, formatPeso, manilaTodayIso } from "@/lib/format";
 import {
   fetchAllRoomWaterPrefs,
   fetchWaterMeterReadings,
@@ -30,27 +30,35 @@ import {
   saveWaterMeterReading,
 } from "@/lib/renter-prefs";
 import { WATER_MODES } from "@/lib/settings";
+import {
+  computeUtilityChargeStatus,
+  formatUtilityStatusLabel,
+  validateReadingDates,
+  type LinkedBillInfo,
+} from "@/lib/utility-billing";
 
 export const Route = createFileRoute("/_app/water")({
   head: () => ({ meta: [{ title: "Water Management | ABL Boarding House" }] }),
   component: WaterPage,
 });
 
-function currentMonthIso() {
-  const now = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
-  return `${now.slice(0, 7)}-01`;
-}
-
-function todayManila() {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
+interface WaterRoomRow {
+  id: string;
+  room_number: string;
+  room_assignments: Array<{
+    start_date: string;
+    status: string;
+    renters: { full_name: string } | null;
+  }>;
 }
 
 function WaterPage() {
   const queryClient = useQueryClient();
   const [meterOpen, setMeterOpen] = useState(false);
   const [roomId, setRoomId] = useState("");
-  const [billingPeriod, setBillingPeriod] = useState(currentMonthIso);
-  const [readingDate, setReadingDate] = useState(todayManila);
+  const [prevReadingDate, setPrevReadingDate] = useState(manilaTodayIso);
+  const [readingDate, setReadingDate] = useState(manilaTodayIso);
+  const [dueDate, setDueDate] = useState(manilaTodayIso);
   const [prevReading, setPrevReading] = useState("0");
   const [currReading, setCurrReading] = useState("0");
   const [waterRate, setWaterRate] = useState("0");
@@ -73,9 +81,12 @@ function WaterPage() {
   const roomsQuery = useQuery({
     queryKey: ["water-rooms"],
     queryFn: async () => {
-      const { data, error } = await supabase.from("rooms").select("id, room_number").order("room_number");
+      const { data, error } = await supabase
+        .from("rooms")
+        .select("id, room_number, room_assignments(start_date, status, renters(full_name))")
+        .order("room_number");
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as WaterRoomRow[];
     },
   });
 
@@ -94,10 +105,13 @@ function WaterPage() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("billing_records")
-        .select("id, bill_number, billing_period, water_amount, renters(full_name), rooms(room_number)")
+        .select(
+          "id, bill_number, room_id, billing_period, due_date, water_amount, total_amount, amount_paid, balance, status, renters(full_name), rooms(room_number), payments(amount, payment_date, notes)",
+        )
+        .neq("status", "void")
         .gt("water_amount", 0)
         .order("billing_period", { ascending: false })
-        .limit(30);
+        .limit(60);
       if (error) throw error;
       return data ?? [];
     },
@@ -106,16 +120,23 @@ function WaterPage() {
   const saveReadingMutation = useMutation({
     mutationFn: async () => {
       if (!roomId) throw new Error("Select a room.");
+      validateReadingDates(prevReadingDate, readingDate);
       const prev = Number(prevReading);
       const curr = Number(currReading);
       const rate = Number(waterRate);
+      if (!Number.isFinite(prev) || prev < 0 || !Number.isFinite(curr) || curr < 0) {
+        throw new Error("Meter readings cannot be negative.");
+      }
       if (curr < prev) throw new Error("Current reading cannot be less than previous reading.");
       const consumption = Number((curr - prev).toFixed(3));
       const amount = Number((consumption * rate).toFixed(2));
+      const periodKey = `${(dueDate || readingDate).slice(0, 7)}-01`;
       await saveWaterMeterReading({
         roomId,
-        billingPeriod,
+        billingPeriod: periodKey,
+        previousReadingDate: prevReadingDate,
         readingDate,
+        dueDate: dueDate || readingDate,
         previousReading: prev,
         currentReading: curr,
         consumption,
@@ -152,15 +173,37 @@ function WaterPage() {
   const modeLabel = WATER_MODES.find((m) => m.value === s?.water_billing_mode)?.label ?? "Fixed per renter";
   const rooms = roomsQuery.data ?? [];
   const roomPrefs = roomPrefsQuery.data ?? {};
-  const roomNameById = Object.fromEntries(rooms.map((r) => [r.id, r.room_number]));
+  const roomById = Object.fromEntries(rooms.map((r) => [r.id, r]));
+  const waterBills = waterBillsQuery.data ?? [];
 
   const consumption = Math.max(0, Number(currReading) - Number(prevReading));
   const estimatedAmount = consumption * Number(waterRate || 0);
 
+  function applyRoomDefaults(selectedRoomId: string) {
+    setRoomId(selectedRoomId);
+    const rm = roomById[selectedRoomId];
+    const assign = rm?.room_assignments?.find((a) => a.status === "active");
+    const latest = (meterReadingsQuery.data ?? [])
+      .filter((r) => r.roomId === selectedRoomId)
+      .sort((a, b) => b.readingDate.localeCompare(a.readingDate))[0];
+
+    if (latest) {
+      setPrevReading(String(latest.currentReading));
+      setPrevReadingDate(latest.readingDate);
+    } else {
+      setPrevReading("0");
+      setPrevReadingDate(assign?.start_date ?? manilaTodayIso());
+    }
+    const today = manilaTodayIso();
+    setReadingDate(today);
+    setDueDate(assign ? getNextDueDate(assign.start_date, today) : today);
+  }
+
   function openMeterModal() {
     setRoomId("");
-    setBillingPeriod(currentMonthIso());
-    setReadingDate(todayManila());
+    setPrevReadingDate(manilaTodayIso());
+    setReadingDate(manilaTodayIso());
+    setDueDate(manilaTodayIso());
     setPrevReading("0");
     setCurrReading("0");
     setWaterRate(String(s?.water_rate ?? 0));
@@ -195,7 +238,7 @@ function WaterPage() {
               <Droplets className="size-5 text-sky-500" /> Water Management
             </CardTitle>
             <CardDescription>
-              Global default water mode, per-room overrides, and metered water readings.
+              Global default water mode, per-room overrides, and metered water readings with Payment Collection tracking.
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -260,41 +303,79 @@ function WaterPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Water Meter Readings (Metered Mode)</CardTitle>
+          <CardTitle className="text-base">Water Meter Readings & Payment Status</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto rounded-lg border border-border">
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Renter</TableHead>
                   <TableHead>Room</TableHead>
-                  <TableHead>Period</TableHead>
+                  <TableHead>Reading Date</TableHead>
                   <TableHead>Prev</TableHead>
                   <TableHead>Curr</TableHead>
-                  <TableHead>Usage</TableHead>
+                  <TableHead>Consumption</TableHead>
                   <TableHead>Rate</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Amount</TableHead>
+                  <TableHead>Due Date</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Date Paid</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {(meterReadingsQuery.data ?? []).length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                    <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
                       No water meter readings recorded yet.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  (meterReadingsQuery.data ?? []).map((m) => (
-                    <TableRow key={m.id}>
-                      <TableCell className="font-medium">Room {roomNameById[m.roomId] ?? "—"}</TableCell>
-                      <TableCell>{formatShortDate(m.billingPeriod)}</TableCell>
-                      <TableCell>{formatNumber(m.previousReading)}</TableCell>
-                      <TableCell>{formatNumber(m.currentReading)}</TableCell>
-                      <TableCell className="font-semibold">{formatNumber(m.consumption)} m³</TableCell>
-                      <TableCell>{formatPeso(m.rate)}</TableCell>
-                      <TableCell className="text-right font-semibold">{formatPeso(m.amount)}</TableCell>
-                    </TableRow>
-                  ))
+                  (meterReadingsQuery.data ?? []).map((m) => {
+                    const rm = roomById[m.roomId];
+                    const assign = rm?.room_assignments?.find((a) => a.status === "active");
+                    const linkedBill = waterBills.find(
+                      (b) => b.room_id === m.roomId && b.billing_period === m.billingPeriod,
+                    ) as unknown as LinkedBillInfo | undefined;
+                    const tracking = computeUtilityChargeStatus({
+                      chargeAmount: m.amount,
+                      dueDate: m.dueDate || m.readingDate,
+                      linkedBill: linkedBill ?? null,
+                    });
+                    const st = formatUtilityStatusLabel(tracking.status);
+
+                    return (
+                      <TableRow key={m.id}>
+                        <TableCell>{assign?.renters?.full_name ?? "—"}</TableCell>
+                        <TableCell className="font-medium">Room {rm?.room_number ?? "—"}</TableCell>
+                        <TableCell className="text-xs">{formatShortDate(m.readingDate)}</TableCell>
+                        <TableCell>{formatNumber(m.previousReading)}</TableCell>
+                        <TableCell>{formatNumber(m.currentReading)}</TableCell>
+                        <TableCell className="font-semibold">{formatNumber(m.consumption)} m³</TableCell>
+                        <TableCell>{formatPeso(m.rate)}</TableCell>
+                        <TableCell className="font-semibold">{formatPeso(m.amount)}</TableCell>
+                        <TableCell className="text-xs">{tracking.dueDate ? formatShortDate(tracking.dueDate) : "—"}</TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              st.tone === "paid"
+                                ? "default"
+                                : st.tone === "overdue"
+                                  ? "destructive"
+                                  : "secondary"
+                            }
+                          >
+                            {st.label}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {tracking.datePaid
+                            ? new Date(tracking.datePaid).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })
+                            : "—"}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
                 )}
               </TableBody>
             </Table>
@@ -315,26 +396,56 @@ function WaterPage() {
                   <TableHead>Renter</TableHead>
                   <TableHead>Room</TableHead>
                   <TableHead>Period</TableHead>
-                  <TableHead className="text-right">Water Charge</TableHead>
+                  <TableHead>Due Date</TableHead>
+                  <TableHead>Water Charge</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Date Paid</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(waterBillsQuery.data ?? []).length === 0 ? (
+                {waterBills.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
                       No water charges billed yet.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  (waterBillsQuery.data ?? []).map((b) => (
-                    <TableRow key={b.id}>
-                      <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
-                      <TableCell>{(b.renters as { full_name?: string } | null)?.full_name ?? "—"}</TableCell>
-                      <TableCell>Room {(b.rooms as { room_number?: string } | null)?.room_number ?? "—"}</TableCell>
-                      <TableCell>{formatShortDate(b.billing_period)}</TableCell>
-                      <TableCell className="text-right font-semibold">{formatPeso(Number(b.water_amount))}</TableCell>
-                    </TableRow>
-                  ))
+                  waterBills.map((b) => {
+                    const tracking = computeUtilityChargeStatus({
+                      chargeAmount: Number(b.water_amount),
+                      dueDate: b.due_date,
+                      linkedBill: b as unknown as LinkedBillInfo,
+                    });
+                    const st = formatUtilityStatusLabel(tracking.status);
+                    return (
+                      <TableRow key={b.id}>
+                        <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
+                        <TableCell>{(b.renters as { full_name?: string } | null)?.full_name ?? "—"}</TableCell>
+                        <TableCell>Room {(b.rooms as { room_number?: string } | null)?.room_number ?? "—"}</TableCell>
+                        <TableCell>{formatShortDate(b.billing_period)}</TableCell>
+                        <TableCell>{b.due_date ? formatShortDate(b.due_date) : "—"}</TableCell>
+                        <TableCell className="font-semibold">{formatPeso(Number(b.water_amount))}</TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              st.tone === "paid"
+                                ? "default"
+                                : st.tone === "overdue"
+                                  ? "destructive"
+                                  : "secondary"
+                            }
+                          >
+                            {st.label}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {tracking.datePaid
+                            ? new Date(tracking.datePaid).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })
+                            : "—"}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
                 )}
               </TableBody>
             </Table>
@@ -351,7 +462,7 @@ function WaterPage() {
           <form onSubmit={handleReadingSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <Label>Room *</Label>
-              <Select value={roomId} onValueChange={setRoomId}>
+              <Select value={roomId} onValueChange={applyRoomDefaults}>
                 <SelectTrigger><SelectValue placeholder="Select room" /></SelectTrigger>
                 <SelectContent>
                   {rooms.map((r) => (
@@ -362,25 +473,29 @@ function WaterPage() {
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="wm-period">Billing Period</Label>
-                <Input id="wm-period" type="date" value={billingPeriod} onChange={(e) => setBillingPeriod(e.target.value)} />
+                <Label htmlFor="wm-prev-date">Previous Reading Date *</Label>
+                <Input id="wm-prev-date" type="date" value={prevReadingDate} onChange={(e) => setPrevReadingDate(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="wm-date">Reading Date</Label>
-                <Input id="wm-date" type="date" value={readingDate} onChange={(e) => setReadingDate(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="wm-prev">Previous Reading</Label>
+                <Label htmlFor="wm-prev">Previous Reading *</Label>
                 <Input id="wm-prev" type="number" step="0.001" min="0" value={prevReading} onChange={(e) => setPrevReading(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="wm-curr">Current Reading</Label>
+                <Label htmlFor="wm-date">Current Reading Date *</Label>
+                <Input id="wm-date" type="date" value={readingDate} onChange={(e) => setReadingDate(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wm-curr">Current Reading *</Label>
                 <Input id="wm-curr" type="number" step="0.001" min="0" value={currReading} onChange={(e) => setCurrReading(e.target.value)} />
               </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="wm-rate">Rate per m³ (₱)</Label>
-              <Input id="wm-rate" type="number" step="0.01" min="0" value={waterRate} onChange={(e) => setWaterRate(e.target.value)} />
+              <div className="space-y-1.5">
+                <Label htmlFor="wm-due">Applicable Due Date</Label>
+                <Input id="wm-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wm-rate">Rate per m³ (₱)</Label>
+                <Input id="wm-rate" type="number" step="0.01" min="0" value={waterRate} onChange={(e) => setWaterRate(e.target.value)} />
+              </div>
             </div>
             <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
               Consumption: <strong>{formatNumber(consumption)} m³</strong> · Computed Charge: <strong>{formatPeso(estimatedAmount)}</strong>
@@ -398,7 +513,7 @@ function WaterPage() {
       <Dialog open={roomConfigOpen} onOpenChange={setRoomConfigOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Room {roomNameById[configRoomId] ?? ""} Water Mode</DialogTitle>
+            <DialogTitle>Room {roomById[configRoomId]?.room_number ?? ""} Water Mode</DialogTitle>
             <DialogDescription>Changing a room's water mode applies to future bills and never alters historical bills.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleConfigSubmit} className="space-y-4">

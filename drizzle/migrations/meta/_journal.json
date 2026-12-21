@@ -8,6 +8,13 @@
       "when": 1797396215507,
       "tag": "0000_abl_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797828464628,
+      "tag": "0001_reset_all_business_data",
+      "breakpoints": true
     }
   ]
 }

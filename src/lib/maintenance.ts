@@ -38,13 +38,27 @@ export interface BackupValidationResult {
   tableCounts: Array<{ table: string; count: number }>;
 }
 
-export interface EmptyRecordCandidate {
-  id: string;
-  table: "billing_records" | "renters" | "rooms";
-  label: string;
-  reason: string;
-  relatedCount: number;
-  eligible: boolean;
+export const RESET_CONFIRMATION_PHRASE = "DELETE ALL RECORDS";
+
+/** Every category of business data the full reset permanently removes. */
+export const RESET_DATA_CATEGORIES = [
+  "Renters and renter profiles",
+  "Rooms and room assignments",
+  "Electricity meters and meter readings",
+  "Water readings and water billing",
+  "Monthly bills, invoices and line items",
+  "Payments and payment history",
+  "Receipts",
+  "Deposits, internet fees and other renter charges",
+  "Outstanding balances",
+  "Utility rates and business settings (reset to defaults)",
+  "Notification logs",
+  "Activity and audit history",
+] as const;
+
+/** The reset only proceeds when the owner typed the phrase exactly. */
+export function isResetConfirmationValid(typed: string): boolean {
+  return typed === RESET_CONFIRMATION_PHRASE;
 }
 
 const SENSITIVE_KEY_RE = /(service_role|api_key|secret|password|token)/i;
@@ -212,111 +226,15 @@ export async function restoreDatabaseFromBackup(payload: BackupPayload): Promise
   }
 }
 
-export async function scanEmptyRecords(): Promise<EmptyRecordCandidate[]> {
-  const candidates: EmptyRecordCandidate[] = [];
-
-  // 1. Draft zero-amount billing_records with no items and no payments
-  const { data: draftBills } = await supabase
-    .from("billing_records")
-    .select("id, bill_number, total_amount, billing_items(id), payments(id)")
-    .eq("status", "draft")
-    .eq("total_amount", 0);
-
-  for (const b of draftBills ?? []) {
-    const itemsCount = Array.isArray(b.billing_items) ? b.billing_items.length : 0;
-    const payCount = Array.isArray(b.payments) ? b.payments.length : 0;
-    const relatedCount = itemsCount + payCount;
-    candidates.push({
-      id: b.id,
-      table: "billing_records",
-      label: b.bill_number || b.id,
-      reason: "Blank draft invoice with ₱0.00 total and no line items or payments",
-      relatedCount,
-      eligible: relatedCount === 0,
-    });
+export async function deleteAllRecords(typedConfirmation: string): Promise<{ deletedRecords: number }> {
+  if (!isResetConfirmationValid(typedConfirmation)) {
+    throw new Error(`Type ${RESET_CONFIRMATION_PHRASE} exactly to continue.`);
   }
-
-  // 2. Inactive renters with no contact info and zero assignments/bills/payments
-  const { data: inactiveRenters } = await supabase
-    .from("renters")
-    .select("id, full_name, mobile, email, home_address, room_assignments(id), billing_records(id), payments(id)")
-    .eq("status", "inactive");
-
-  for (const r of inactiveRenters ?? []) {
-    const isBlankContact = !r.mobile.trim() && !r.email.trim() && !r.home_address.trim();
-    if (!isBlankContact) continue;
-    const relatedCount =
-      (Array.isArray(r.room_assignments) ? r.room_assignments.length : 0) +
-      (Array.isArray(r.billing_records) ? r.billing_records.length : 0) +
-      (Array.isArray(r.payments) ? r.payments.length : 0);
-    if (relatedCount === 0) {
-      candidates.push({
-        id: r.id,
-        table: "renters",
-        label: r.full_name || r.id,
-        reason: "Inactive renter with no contact info and no room/billing/payment history",
-        relatedCount: 0,
-        eligible: true,
-      });
-    }
-  }
-
-  // 3. Vacant rooms with ₱0.00 rent and zero assignments/bills
-  const { data: emptyRooms } = await supabase
-    .from("rooms")
-    .select("id, room_number, monthly_rent, room_assignments(id), billing_records(id)")
-    .eq("status", "vacant")
-    .eq("monthly_rent", 0);
-
-  for (const rm of emptyRooms ?? []) {
-    const relatedCount =
-      (Array.isArray(rm.room_assignments) ? rm.room_assignments.length : 0) +
-      (Array.isArray(rm.billing_records) ? rm.billing_records.length : 0);
-    if (relatedCount === 0) {
-      candidates.push({
-        id: rm.id,
-        table: "rooms",
-        label: `Room ${rm.room_number}`,
-        reason: "Vacant room with ₱0.00 rent and no assignment or billing history",
-        relatedCount: 0,
-        eligible: true,
-      });
-    }
-  }
-
-  await supabase.from("audit_logs").insert({
-    action: "maintenance_empty_scan_completed",
-    entity_type: "maintenance",
-    new_data: {
-      affected_records: candidates.length,
-      status: "success",
-    },
+  // Runs as one database transaction; the database re-checks the owner role and the phrase.
+  const { data, error } = await supabase.rpc("reset_all_business_data", {
+    p_confirmation: typedConfirmation,
   });
-
-  return candidates;
-}
-
-export async function deleteSelectedEmptyRecords(
-  selected: EmptyRecordCandidate[],
-): Promise<{ deletedCount: number }> {
-  const eligible = selected.filter((c) => c.eligible && c.relatedCount === 0);
-  let deletedCount = 0;
-
-  for (const item of eligible) {
-    const { error } = await supabase.from(item.table).delete().eq("id", item.id);
-    if (error) throw new Error(`Failed to delete ${item.table} (${item.label}): ${error.message}`);
-    deletedCount++;
-  }
-
-  await supabase.from("audit_logs").insert({
-    action: "maintenance_empty_records_deleted",
-    entity_type: "maintenance",
-    new_data: {
-      affected_records: deletedCount,
-      status: "success",
-      deleted_ids: eligible.map((e) => ({ table: e.table, id: e.id })),
-    },
-  });
-
-  return { deletedCount };
+  if (error) throw new Error(`Delete All Records failed. Nothing was deleted: ${error.message}`);
+  const result = (data ?? {}) as Record<string, unknown>;
+  return { deletedRecords: Number(result["deleted_records"] ?? 0) };
 }

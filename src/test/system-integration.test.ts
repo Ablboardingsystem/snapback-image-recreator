@@ -20,6 +20,7 @@ import {
   BACKUP_APP_NAME,
   BACKUP_SCHEMA_VERSION,
   RESTORE_DEPENDENCY_ORDER,
+  isResetConfirmationValid,
   stripSensitiveKeys,
   validateBackupPayload,
 } from "@/lib/maintenance";
@@ -291,5 +292,14 @@ describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Aler
       });
       expect(valid.validation.valid).toBe(true);
     });
+  });
+});
+
+describe("Maintenance — Delete All Records", () => {
+  it("only accepts the exact phrase DELETE ALL RECORDS", () => {
+    expect(isResetConfirmationValid("DELETE ALL RECORDS")).toBe(true);
+    expect(isResetConfirmationValid("delete all records")).toBe(false);
+    expect(isResetConfirmationValid("DELETE ALL RECORDS ")).toBe(false);
+    expect(isResetConfirmationValid("")).toBe(false);
   });
 });

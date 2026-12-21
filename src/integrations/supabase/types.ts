@@ -776,6 +776,10 @@ export type Database = {
         Returns: boolean
       }
       owner_exists: { Args: Record<PropertyKey, never>; Returns: boolean }
+      reset_all_business_data: {
+        Args: { p_confirmation: string }
+        Returns: Json
+      }
       save_room: {
         Args: {
           p_description: string

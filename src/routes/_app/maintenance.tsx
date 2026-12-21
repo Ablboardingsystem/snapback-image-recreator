@@ -6,7 +6,7 @@ import {
   Database,
   Download,
   History,
-  Search,
+  ShieldAlert,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -16,7 +16,6 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -26,18 +25,20 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { supabase } from "@/integrations/supabase/client";
 import {
+  RESET_CONFIRMATION_PHRASE,
+  RESET_DATA_CATEGORIES,
   createDatabaseBackup,
-  deleteSelectedEmptyRecords,
+  deleteAllRecords,
   formatManilaTimestamp,
+  isResetConfirmationValid,
   restoreDatabaseFromBackup,
-  scanEmptyRecords,
   validateBackupPayload,
   type BackupPayload,
   type BackupValidationResult,
-  type EmptyRecordCandidate,
 } from "@/lib/maintenance";
 
 export const Route = createFileRoute("/_app/maintenance")({
@@ -64,9 +65,8 @@ function MaintenancePage() {
   const [parsedPayload, setParsedPayload] = useState<BackupPayload | null>(null);
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
 
-  const [scanResults, setScanResults] = useState<EmptyRecordCandidate[] | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [resetStep, setResetStep] = useState<0 | 1 | 2>(0);
+  const [resetPhrase, setResetPhrase] = useState("");
 
   const activityQuery = useQuery({
     queryKey: ["maintenance-activity-logs"],
@@ -170,49 +170,31 @@ function MaintenancePage() {
     },
   });
 
-  const scanMutation = useMutation({
-    mutationFn: scanEmptyRecords,
-    onSuccess: (results) => {
-      setScanResults(results);
-      setSelectedIds(new Set(results.filter((r) => r.eligible).map((r) => `${r.table}::${r.id}`)));
-      void queryClient.invalidateQueries({ queryKey: ["maintenance-activity-logs"] });
-      if (results.length === 0) {
-        toast.success("No empty records found. Your database is clean.");
-      } else {
-        toast.info(`Found ${results.length} empty record candidate(s).`);
-      }
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
+  function closeReset() {
+    setResetStep(0);
+    setResetPhrase("");
+  }
 
-  const deleteMutation = useMutation({
-    mutationFn: async () => {
-      const selected = (scanResults ?? []).filter((r) => selectedIds.has(`${r.table}::${r.id}`));
-      return deleteSelectedEmptyRecords(selected);
-    },
-    onSuccess: ({ deletedCount }) => {
-      toast.success(`Deleted ${deletedCount} empty record(s).`);
-      setDeleteConfirmOpen(false);
-      setScanResults(null);
-      setSelectedIds(new Set());
+  function goToBackup() {
+    closeReset();
+    document.getElementById("backup-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  const resetMutation = useMutation({
+    mutationFn: () => deleteAllRecords(resetPhrase),
+    onSuccess: ({ deletedRecords }) => {
+      toast.success(`All records deleted (${deletedRecords} records). The system is ready for a fresh start.`);
+      closeReset();
+      setFreshBackupTaken(false);
       void queryClient.invalidateQueries();
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
-  function toggleCandidate(key: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
-
   return (
     <div className="space-y-6">
       {/* 1. Backup Database */}
-      <Card>
+      <Card id="backup-section" className="scroll-mt-24">
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
@@ -342,82 +324,36 @@ function MaintenancePage() {
         </CardContent>
       </Card>
 
-      {/* 3. Delete Empty Records */}
-      <Card>
+      {/* 3. Delete All Records */}
+      <Card className="border-destructive/40">
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Trash2 className="size-5 text-destructive" /> 3. Delete Empty Records
+              <Trash2 className="size-5 text-destructive" /> 3. Delete All Records
             </CardTitle>
             <CardDescription>
-              Safely scan for blank draft or unused records with zero related history. Active renters, invoices, payments, and receipts are never eligible.
+              Completely reset all boarding house business data and start fresh while preserving the application and owner account.
             </CardDescription>
           </div>
-          <Button variant="outline" onClick={() => scanMutation.mutate()} disabled={scanMutation.isPending}>
-            <Search className="mr-1.5 size-4" />
-            {scanMutation.isPending ? "Scanning..." : "Scan Empty Records"}
+          <Button variant="destructive" className="shrink-0" onClick={() => setResetStep(1)}>
+            <Trash2 className="mr-1.5 size-4" /> Delete All Records
           </Button>
         </CardHeader>
-        <CardContent className="space-y-4">
-          {scanResults !== null && scanResults.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border py-8 text-center text-sm font-medium text-emerald-600">
-              No empty records found. Your database is clean.
-            </div>
-          ) : scanResults && scanResults.length > 0 ? (
-            <>
-              <div className="overflow-x-auto rounded-lg border border-border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-10"></TableHead>
-                      <TableHead>Table</TableHead>
-                      <TableHead>Record ID / Label</TableHead>
-                      <TableHead>Reason</TableHead>
-                      <TableHead>Related</TableHead>
-                      <TableHead>Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {scanResults.map((c) => {
-                      const key = `${c.table}::${c.id}`;
-                      return (
-                        <TableRow key={key}>
-                          <TableCell>
-                            <Checkbox
-                              checked={selectedIds.has(key)}
-                              disabled={!c.eligible}
-                              onCheckedChange={() => toggleCandidate(key)}
-                            />
-                          </TableCell>
-                          <TableCell className="font-mono text-xs">{c.table}</TableCell>
-                          <TableCell className="text-xs font-medium">{c.label}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground">{c.reason}</TableCell>
-                          <TableCell>{c.relatedCount}</TableCell>
-                          <TableCell>
-                            <Badge variant={c.eligible ? "default" : "secondary"}>
-                              {c.eligible ? "Eligible" : "Protected"}
-                            </Badge>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-              <div className="flex items-center justify-between">
-                <p className="text-xs text-muted-foreground">
-                  Selected: <strong>{selectedIds.size}</strong> eligible record(s)
+        <CardContent>
+          <div className="flex flex-col gap-3 rounded-lg border border-warning/50 bg-warning/10 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3">
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" />
+              <div className="min-w-0 text-sm">
+                <p className="font-semibold">Create a fresh backup first</p>
+                <p className="text-muted-foreground">
+                  Deleted records cannot be recovered without a valid backup. Your backup files are never deleted or restored automatically.
                 </p>
-                <Button
-                  variant="destructive"
-                  disabled={selectedIds.size === 0 || deleteMutation.isPending}
-                  onClick={() => setDeleteConfirmOpen(true)}
-                >
-                  Delete Selected ({selectedIds.size})
-                </Button>
               </div>
-            </>
-          ) : null}
+            </div>
+            <Button variant="outline" className="shrink-0" onClick={goToBackup}>
+              <Database className="mr-1.5 size-4" /> Go to Backup
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -488,20 +424,73 @@ function MaintenancePage() {
         </DialogContent>
       </Dialog>
 
-      {/* Delete Empty Records Confirmation Dialog */}
-      <Dialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+      {/* Delete All Records: step 1 (review) and step 2 (typed confirmation) */}
+      <Dialog open={resetStep !== 0} onOpenChange={(open) => { if (!open && !resetMutation.isPending) closeReset(); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Confirm Empty Record Deletion</DialogTitle>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <ShieldAlert className="size-5" />
+              {resetStep === 2 ? "Final Confirmation" : "Delete All Records?"}
+            </DialogTitle>
             <DialogDescription>
-              You are about to permanently delete {selectedIds.size} empty record(s) with zero related business history.
+              {resetStep === 2
+                ? "This cannot be undone. Deleted records cannot be recovered without a valid backup."
+                : "The following business data will be permanently deleted. Your owner account, login and the application itself are kept."}
             </DialogDescription>
           </DialogHeader>
+
+          {resetStep === 1 && (
+            <div className="space-y-3">
+              <ul className="grid gap-1.5 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm sm:grid-cols-2">
+                {RESET_DATA_CATEGORIES.map((c) => (
+                  <li key={c} className="flex items-start gap-2">
+                    <Trash2 className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                    <span>{c}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-xs">
+                {freshBackupTaken
+                  ? "A backup was created in this session. Make sure you downloaded the file before continuing."
+                  : "No backup was created in this session. We strongly recommend creating and downloading a fresh backup first."}
+              </p>
+            </div>
+          )}
+
+          {resetStep === 2 && (
+            <div className="space-y-2">
+              <Label htmlFor="reset-phrase">
+                Type <span className="font-mono font-bold">{RESET_CONFIRMATION_PHRASE}</span> to confirm
+              </Label>
+              <Input
+                id="reset-phrase"
+                value={resetPhrase}
+                onChange={(e) => setResetPhrase(e.target.value)}
+                autoComplete="off"
+                placeholder={RESET_CONFIRMATION_PHRASE}
+                disabled={resetMutation.isPending}
+              />
+            </div>
+          )}
+
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteConfirmOpen(false)}>Cancel</Button>
-            <Button variant="destructive" onClick={() => deleteMutation.mutate()} disabled={deleteMutation.isPending}>
-              {deleteMutation.isPending ? "Deleting..." : "Confirm Delete"}
-            </Button>
+            <Button variant="outline" onClick={closeReset} disabled={resetMutation.isPending}>Cancel</Button>
+            {resetStep === 1 ? (
+              <>
+                <Button variant="outline" onClick={goToBackup}>
+                  <Database className="mr-1.5 size-4" /> Create Backup First
+                </Button>
+                <Button variant="destructive" onClick={() => setResetStep(2)}>Continue</Button>
+              </>
+            ) : (
+              <Button
+                variant="destructive"
+                disabled={!isResetConfirmationValid(resetPhrase) || resetMutation.isPending}
+                onClick={() => resetMutation.mutate()}
+              >
+                {resetMutation.isPending ? "Deleting..." : "PERMANENTLY DELETE ALL RECORDS"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

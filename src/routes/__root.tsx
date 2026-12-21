@@ -112,6 +112,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  // In static SPA mode (GitHub Pages), index.html already provides <html>, <head>, and <body>
+  // with <div id="root">. Nesting another <html>/<body>/<Scripts /> inside #root breaks React 19.
+  if (typeof document !== "undefined" && document.getElementById("root")) {
+    return <>{children}</>;
+  }
+
   return (
     <html lang="en" suppressHydrationWarning>
       <head>

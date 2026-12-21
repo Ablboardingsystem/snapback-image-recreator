@@ -15,6 +15,13 @@
       "when": 1797828464628,
       "tag": "0001_reset_all_business_data",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797829800000,
+      "tag": "0002_fix_reset_all_business_data",
+      "breakpoints": true
     }
   ]
 }

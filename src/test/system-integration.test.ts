@@ -2,12 +2,17 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { buildLoginGreeting, filterOutstandingBills } from "@/components/app/outstanding-alert-modal";
+import {
+  buildLoginGreeting,
+  computeNeedsBillingItems,
+  filterOutstandingBills,
+} from "@/components/app/outstanding-alert-modal";
 import { buildCode128SvgMarkup, encodeCode128B } from "@/lib/barcode";
 import {
   getBillingAnniversaries,
   getBillingPeriodForDueDate,
   getLatestAnniversaryOnOrBefore,
+  getMissingBillingPeriodsForAssignment,
   isRenterDueOnDate,
 } from "@/lib/billing-dates";
 import {
@@ -102,10 +107,12 @@ describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Aler
 
       const periodDec = getBillingPeriodForDueDate("2026-12-21");
       expect(periodDec.billingPeriodKey).toBe("2026-12-01");
+      expect(periodDec.periodStart).toBe("2026-12-21");
+      expect(periodDec.periodEnd).toBe("2027-01-20");
       const periodJan = getBillingPeriodForDueDate("2027-01-21");
       expect(periodJan.billingPeriodKey).toBe("2027-01-01");
-      expect(periodJan.periodStart).toBe("2026-12-21");
-      expect(periodJan.periodEnd).toBe("2027-01-20");
+      expect(periodJan.periodStart).toBe("2027-01-21");
+      expect(periodJan.periodEnd).toBe("2027-02-20");
     });
   });
 
@@ -301,5 +308,108 @@ describe("Maintenance — Delete All Records", () => {
     expect(isResetConfirmationValid("delete all records")).toBe(false);
     expect(isResetConfirmationValid("DELETE ALL RECORDS ")).toBe(false);
     expect(isResetConfirmationValid("")).toBe(false);
+  });
+
+  it("uses WHERE true on all DELETE statements in 0002_fix_reset_all_business_data.sql and protects auth/settings", () => {
+    const sql = readFileSync(
+      resolve(process.cwd(), "drizzle/migrations/0002_fix_reset_all_business_data.sql"),
+      "utf8",
+    );
+    const deleteLines = sql
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("DELETE FROM "));
+    expect(deleteLines.length).toBe(12);
+    for (const line of deleteLines) {
+      expect(line).toContain("WHERE true;");
+    }
+    expect(sql).toContain("pg_advisory_xact_lock");
+    expect(sql).toContain("public.has_role(v_uid, 'owner')");
+    expect(sql).not.toContain("DELETE FROM auth.users");
+    expect(sql).not.toContain("DELETE FROM public.profiles");
+    expect(sql).not.toContain("DELETE FROM public.user_roles");
+  });
+});
+
+describe("Kiko (Nov 20) & Juan Dela Cruz (Nov 21) on Dec 21, 2026", () => {
+  it("marks Kiko as overdue and Juan as due today, and excludes them once December invoices exist", () => {
+    const kikoMissing = getMissingBillingPeriodsForAssignment("2026-11-20", "2026-12-21", new Set());
+    expect(kikoMissing).toHaveLength(1);
+    expect(kikoMissing[0]).toMatchObject({
+      dueDate: "2026-12-20",
+      billingPeriodKey: "2026-12-01",
+      status: "overdue",
+    });
+
+    const juanMissing = getMissingBillingPeriodsForAssignment("2026-11-21", "2026-12-21", new Set());
+    expect(juanMissing).toHaveLength(1);
+    expect(juanMissing[0]).toMatchObject({
+      dueDate: "2026-12-21",
+      billingPeriodKey: "2026-12-01",
+      status: "due_today",
+    });
+
+    const assignments = [
+      {
+        id: "a-kiko",
+        renter_id: "r-kiko",
+        room_id: "rm-102",
+        start_date: "2026-11-20",
+        monthly_rent: 3500,
+        renters: { full_name: "Kiko" },
+        rooms: { room_number: "102" },
+      },
+      {
+        id: "a-juan",
+        renter_id: "r-juan",
+        room_id: "rm-100",
+        start_date: "2026-11-21",
+        monthly_rent: 3500,
+        renters: { full_name: "JUAN DELA CRUZ" },
+        rooms: { room_number: "100" },
+      },
+    ];
+
+    const needsBefore = computeNeedsBillingItems(assignments, [], "2026-12-21");
+    expect(needsBefore).toHaveLength(2);
+    expect(needsBefore[0]?.status).toBe("overdue");
+    expect(needsBefore[1]?.status).toBe("due_today");
+
+    // Once December bills exist, neither appears under NEEDS BILLING
+    const needsAfter = computeNeedsBillingItems(
+      assignments,
+      [
+        {
+          id: "b-1",
+          renter_id: "r-kiko",
+          room_id: "rm-102",
+          billing_period: "2026-12-01",
+          bill_number: "INV-1",
+          due_date: "2026-12-20",
+          total_amount: 3500,
+          amount_paid: 0,
+          balance: 3500,
+          status: "unpaid",
+          renters: { full_name: "Kiko" },
+          rooms: { room_number: "102" },
+        },
+        {
+          id: "b-2",
+          renter_id: "r-juan",
+          room_id: "rm-100",
+          billing_period: "2026-12-01",
+          bill_number: "INV-2",
+          due_date: "2026-12-21",
+          total_amount: 3500,
+          amount_paid: 0,
+          balance: 3500,
+          status: "unpaid",
+          renters: { full_name: "JUAN DELA CRUZ" },
+          rooms: { room_number: "100" },
+        },
+      ],
+      "2026-12-21",
+    );
+    expect(needsAfter).toHaveLength(0);
   });
 });

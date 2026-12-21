@@ -118,8 +118,8 @@ export function getLatestAnniversaryOnOrBefore(
 
 /**
  * Returns the billing period covered for a bill due on `dueIsoDate`.
- * Uses the due date's YYYY-MM-01 as the unique `billingPeriodKey` so each monthly
- * anniversary (including move-in month and subsequent months) maps 1-to-1.
+ * Example: Billing anniversary 2026-12-20 -> Period 2026-12-20 to 2027-01-19 ("December 20 – January 19").
+ * Uses `dueIsoDate`'s YYYY-MM-01 as the unique `billingPeriodKey`.
  */
 export function getBillingPeriodForDueDate(dueIsoDate: string): {
   periodStart: string;
@@ -137,9 +137,10 @@ export function getBillingPeriodForDueDate(dueIsoDate: string): {
       periodLabel: dueIsoDate || "—",
     };
   }
-  const periodStart = addMonthsClamped(dueIsoDate, -1);
-  const dueMs = Date.parse(`${dueIsoDate}T00:00:00Z`);
-  const endDate = new Date(dueMs - 86_400_000);
+  const periodStart = dueIsoDate;
+  const nextAnniversary = addMonthsClamped(dueIsoDate, 1);
+  const nextMs = Date.parse(`${nextAnniversary}T00:00:00Z`);
+  const endDate = new Date(nextMs - 86_400_000);
   const periodEnd = endDate.toISOString().slice(0, 10);
   const fmt = (iso: string) =>
     new Intl.DateTimeFormat("en-PH", { month: "long", day: "numeric", timeZone: "UTC" }).format(
@@ -152,4 +153,42 @@ export function getBillingPeriodForDueDate(dueIsoDate: string): {
     billingPeriodKey: `${dueIsoDate.slice(0, 7)}-01`,
     periodLabel: `${fmt(periodStart)} – ${fmt(periodEnd)}`,
   };
+}
+
+export interface MissingBillingPeriod {
+  dueDate: string;
+  billingPeriodKey: string;
+  periodLabel: string;
+  status: "due_today" | "overdue";
+}
+
+/**
+ * Computes all recurring monthly billing anniversaries from `moveInIsoDate` up to `targetIsoDate`
+ * that do not yet have an invoice in `existingPeriodKeys`.
+ * Example: Move-in 2026-11-20 on 2026-12-21 -> 2026-12-20 (overdue).
+ *          Move-in 2026-11-21 on 2026-12-21 -> 2026-12-21 (due_today).
+ */
+export function getMissingBillingPeriodsForAssignment(
+  moveInIsoDate: string,
+  targetIsoDate: string,
+  existingPeriodKeys: Set<string>,
+): MissingBillingPeriod[] {
+  if (!isValidIsoDate(moveInIsoDate) || !isValidIsoDate(targetIsoDate)) return [];
+  if (targetIsoDate < moveInIsoDate) return [];
+
+  const missing: MissingBillingPeriod[] = [];
+  for (let m = 1; m <= 240; m++) {
+    const anniversary = addMonthsClamped(moveInIsoDate, m);
+    if (anniversary > targetIsoDate) break;
+    const period = getBillingPeriodForDueDate(anniversary);
+    if (!existingPeriodKeys.has(period.billingPeriodKey)) {
+      missing.push({
+        dueDate: anniversary,
+        billingPeriodKey: period.billingPeriodKey,
+        periodLabel: period.periodLabel,
+        status: anniversary === targetIsoDate ? "due_today" : "overdue",
+      });
+    }
+  }
+  return missing;
 }

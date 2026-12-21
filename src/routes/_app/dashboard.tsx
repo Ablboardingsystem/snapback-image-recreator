@@ -35,6 +35,7 @@ import {
 
 import {
   OutstandingAlertModal,
+  type ActiveAssignmentSummaryRow,
   type OutstandingBillSummaryRow,
 } from "@/components/app/outstanding-alert-modal";
 import { Badge } from "@/components/ui/badge";
@@ -106,9 +107,24 @@ function DashboardPage() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("billing_records")
-        .select("id, bill_number, status, due_date, total_amount, amount_paid, balance, renters(full_name), rooms(room_number)")
+        .select(
+          "id, renter_id, room_id, billing_period, bill_number, status, due_date, total_amount, amount_paid, balance, renters(full_name), rooms(room_number)",
+        )
         .neq("status", "void")
         .order("due_date", { ascending: true });
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+
+  const activeAssignmentsQuery = useQuery({
+    queryKey: ["dashboard-active-assignments"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("room_assignments")
+        .select("id, renter_id, room_id, start_date, monthly_rent, renters!inner(full_name, status), rooms(room_number)")
+        .eq("status", "active")
+        .eq("renters.status", "active");
       if (error) throw error;
       return data ?? [];
     },
@@ -144,12 +160,12 @@ function DashboardPage() {
   const [alertOpen, setAlertOpen] = useState(false);
 
   useEffect(() => {
-    if (!dashQuery.isSuccess || !billsQuery.isSuccess) return;
+    if (!dashQuery.isSuccess || !billsQuery.isSuccess || !activeAssignmentsQuery.isSuccess) return;
     if (typeof window === "undefined") return;
     if (sessionStorage.getItem("abl_login_alert_shown") === "1") return;
     sessionStorage.setItem("abl_login_alert_shown", "1");
     setAlertOpen(true);
-  }, [dashQuery.isSuccess, billsQuery.isSuccess]);
+  }, [dashQuery.isSuccess, billsQuery.isSuccess, activeAssignmentsQuery.isSuccess]);
 
   const d = dashQuery.data;
   const totalRooms = d?.total_rooms ?? 0;
@@ -221,6 +237,7 @@ function DashboardPage() {
         onOpenChange={setAlertOpen}
         ownerName={ownerProfileQuery.data?.full_name ?? "Owner"}
         bills={bills as unknown as OutstandingBillSummaryRow[]}
+        activeAssignments={(activeAssignmentsQuery.data ?? []) as unknown as ActiveAssignmentSummaryRow[]}
         monthlyCollected={monthlyRevenue}
       />
 

@@ -18,7 +18,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   formatShortDate,
   getBillingPeriodForDueDate,
-  getLatestAnniversaryOnOrBefore,
+  getMissingBillingPeriodsForAssignment,
   getNextDueDate,
 } from "@/lib/billing-dates";
 import {
@@ -134,26 +134,60 @@ function BillingPage() {
     return keys;
   }, [billsQuery.data]);
 
-  const eligibleAssignments = useMemo(() => {
+  const eligibleItems = useMemo(() => {
     const list = assignmentsQuery.data ?? [];
-    if (showAllActive) return list;
-    return list.filter((a) => {
-      const latest = getLatestAnniversaryOnOrBefore(a.start_date, billingDate);
-      if (!latest) return false;
-      const periodKey = getBillingPeriodForDueDate(latest.anniversaryDate).billingPeriodKey;
-      const alreadyBilled = existingBillKeys.has(`${a.renter_id}::${a.room_id}::${periodKey}`);
-      return !alreadyBilled;
-    });
+    const items: Array<{
+      key: string;
+      assignment: (typeof list)[number];
+      dueDate: string;
+      billingPeriodKey: string;
+      periodLabel: string;
+      dueStatus: "due_today" | "overdue" | "upcoming";
+    }> = [];
+
+    for (const a of list) {
+      const existingForRenterRoom = new Set<string>();
+      for (const k of existingBillKeys) {
+        const prefix = `${a.renter_id}::${a.room_id}::`;
+        if (k.startsWith(prefix)) existingForRenterRoom.add(k.slice(prefix.length));
+      }
+
+      const missing = getMissingBillingPeriodsForAssignment(a.start_date, billingDate, existingForRenterRoom);
+      if (missing.length > 0) {
+        for (const m of missing) {
+          items.push({
+            key: `${a.id}::${m.dueDate}`,
+            assignment: a,
+            dueDate: m.dueDate,
+            billingPeriodKey: m.billingPeriodKey,
+            periodLabel: m.periodLabel,
+            dueStatus: m.status,
+          });
+        }
+      } else if (showAllActive) {
+        const nextDue = getNextDueDate(a.start_date, billingDate);
+        const period = getBillingPeriodForDueDate(nextDue);
+        items.push({
+          key: `${a.id}::${nextDue}`,
+          assignment: a,
+          dueDate: nextDue,
+          billingPeriodKey: period.billingPeriodKey,
+          periodLabel: period.periodLabel,
+          dueStatus: "upcoming",
+        });
+      }
+    }
+    return items;
   }, [assignmentsQuery.data, existingBillKeys, billingDate, showAllActive]);
 
-  const selectedAssign = useMemo(
-    () => (assignmentsQuery.data ?? []).find((a) => a.id === selectedAssignmentId) ?? null,
-    [assignmentsQuery.data, selectedAssignmentId],
+  const selectedItem = useMemo(
+    () => eligibleItems.find((i) => i.key === selectedAssignmentId) ?? null,
+    [eligibleItems, selectedAssignmentId],
   );
 
   async function prepareForAssignment(
     assign: NonNullable<typeof assignmentsQuery.data>[number],
-    targetDate: string,
+    targetDueDate: string,
     extraOther = 0,
   ): Promise<PreparedBreakdown> {
     const s = settingsQuery.data;
@@ -161,9 +195,7 @@ function BillingPage() {
     const roomWater = roomWaterMap[assign.room_id];
     const warnings: string[] = [];
 
-    const latest = getLatestAnniversaryOnOrBefore(assign.start_date, targetDate);
-    const dueIso = latest ? latest.anniversaryDate : getNextDueDate(assign.start_date, targetDate);
-
+    const dueIso = targetDueDate;
     const periodInfo = getBillingPeriodForDueDate(dueIso);
     const periodKey = periodInfo.billingPeriodKey;
 
@@ -331,11 +363,11 @@ function BillingPage() {
   }
 
   async function handlePrepareBilling() {
-    if (!selectedAssign) {
+    if (!selectedItem) {
       toast.error("Select an active renter & room first.");
       return;
     }
-    const result = await prepareForAssignment(selectedAssign, billingDate, Number(otherAmount) || 0);
+    const result = await prepareForAssignment(selectedItem.assignment, selectedItem.dueDate, Number(otherAmount) || 0);
     setPrepared(result);
   }
 
@@ -483,13 +515,13 @@ function BillingPage() {
 
   const batchDueMutation = useMutation({
     mutationFn: async () => {
-      if (eligibleAssignments.length === 0) {
-        throw new Error(`No renters are due on ${formatShortDate(billingDate)}.`);
+      if (eligibleItems.length === 0) {
+        throw new Error(`No renters are due on or before ${formatShortDate(billingDate)}.`);
       }
       let created = 0;
       let skipped = 0;
-      for (const assign of eligibleAssignments) {
-        const prep = await prepareForAssignment(assign, billingDate, 0);
+      for (const item of eligibleItems) {
+        const prep = await prepareForAssignment(item.assignment, item.dueDate, 0);
         if (prep.duplicateExists) {
           skipped++;
           continue;
@@ -642,12 +674,12 @@ function BillingPage() {
           <Button
             variant="outline"
             onClick={() => batchDueMutation.mutate()}
-            disabled={batchDueMutation.isPending || eligibleAssignments.length === 0}
+            disabled={batchDueMutation.isPending || eligibleItems.length === 0}
           >
             <Sparkles className="mr-1.5 size-4" />
             {batchDueMutation.isPending
               ? "Generating..."
-              : `Auto-Generate Due Bills (${eligibleAssignments.length})`}
+              : `Auto-Generate Due Bills (${eligibleItems.length})`}
           </Button>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -688,44 +720,45 @@ function BillingPage() {
                     aria-expanded={comboOpen}
                     className="w-full justify-between font-normal"
                   >
-                    {selectedAssign ? (
+                    {selectedItem ? (
                       <span className="truncate">
-                        {(selectedAssign.renters as { full_name?: string } | null)?.full_name} — Room{" "}
-                        {(selectedAssign.rooms as { room_number?: string } | null)?.room_number} (
-                        {formatPeso(Number(selectedAssign.monthly_rent))})
+                        {(selectedItem.assignment.renters as { full_name?: string } | null)?.full_name} — Room{" "}
+                        {(selectedItem.assignment.rooms as { room_number?: string } | null)?.room_number} (
+                        {formatPeso(Number(selectedItem.assignment.monthly_rent))}) ·{" "}
+                        {selectedItem.dueStatus === "overdue" ? "OVERDUE" : selectedItem.dueStatus === "due_today" ? "DUE TODAY" : "UPCOMING"}
                       </span>
                     ) : (
                       <span className="text-muted-foreground">
-                        {eligibleAssignments.length === 0
-                          ? `No renters due on ${formatShortDate(billingDate)}`
+                        {eligibleItems.length === 0
+                          ? `No renters due on or before ${formatShortDate(billingDate)}`
                           : "Select Active Renter & Room..."}
                       </span>
                     )}
                     <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="w-[420px] p-0" align="start">
+                <PopoverContent className="w-[460px] p-0" align="start">
                   <Command>
                     <CommandInput placeholder="Search renter name or room..." />
                     <CommandList>
                       <CommandEmpty>No eligible active renters found for this date.</CommandEmpty>
                       <CommandGroup>
-                        {eligibleAssignments.map((a) => {
+                        {eligibleItems.map((item) => {
+                          const a = item.assignment;
                           const rName = (a.renters as { full_name?: string } | null)?.full_name ?? "Renter";
                           const rmNum = (a.rooms as { room_number?: string } | null)?.room_number ?? "—";
-                          const latest = getLatestAnniversaryOnOrBefore(a.start_date, billingDate);
-                          const nextDue = latest ? latest.anniversaryDate : getNextDueDate(a.start_date, billingDate);
-                          const dueBadge = latest
-                            ? latest.isExactDueDate
-                              ? "Due Today"
-                              : "Overdue Unbilled"
-                            : "Upcoming";
+                          const dueBadge =
+                            item.dueStatus === "overdue"
+                              ? "Overdue"
+                              : item.dueStatus === "due_today"
+                                ? "Due Today"
+                                : "Upcoming";
                           return (
                             <CommandItem
-                              key={a.id}
-                              value={`${rName} Room ${rmNum}`}
+                              key={item.key}
+                              value={`${rName} Room ${rmNum} ${item.periodLabel}`}
                               onSelect={() => {
-                                setSelectedAssignmentId(a.id);
+                                setSelectedAssignmentId(item.key);
                                 setPrepared(null);
                                 setComboOpen(false);
                               }}
@@ -733,7 +766,7 @@ function BillingPage() {
                               <Check
                                 className={cn(
                                   "mr-2 size-4",
-                                  selectedAssignmentId === a.id ? "opacity-100" : "opacity-0",
+                                  selectedAssignmentId === item.key ? "opacity-100" : "opacity-0",
                                 )}
                               />
                               <div className="flex flex-1 flex-col text-xs">
@@ -744,7 +777,10 @@ function BillingPage() {
                                   <span>{formatPeso(Number(a.monthly_rent))}</span>
                                 </div>
                                 <div className="text-muted-foreground">
-                                  Move-in: {formatShortDate(a.start_date)} · Due: {formatShortDate(nextDue)} · {dueBadge}
+                                  Period: {item.periodLabel} · Due: {formatShortDate(item.dueDate)} ·{" "}
+                                  <span className={item.dueStatus === "overdue" ? "font-semibold text-rose-500" : "font-semibold text-amber-500"}>
+                                    {dueBadge}
+                                  </span>
                                 </div>
                               </div>
                             </CommandItem>
@@ -773,7 +809,7 @@ function BillingPage() {
                 type="button"
                 className="w-full"
                 onClick={handlePrepareBilling}
-                disabled={!selectedAssign}
+                disabled={!selectedItem}
               >
                 <Plus className="mr-1.5 size-4" /> PREPARE BILLING
               </Button>

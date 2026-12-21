@@ -4,8 +4,17 @@ import { describe, expect, it } from "vitest";
 
 import { buildLoginGreeting, filterOutstandingBills } from "@/components/app/outstanding-alert-modal";
 import { buildCode128SvgMarkup, encodeCode128B } from "@/lib/barcode";
-import { getBillingAnniversaries, getBillingPeriodForDueDate, isRenterDueOnDate } from "@/lib/billing-dates";
-import { computeCashPaymentDetails, computeMonthlyBillBreakdown } from "@/lib/billing-engine";
+import {
+  getBillingAnniversaries,
+  getBillingPeriodForDueDate,
+  getLatestAnniversaryOnOrBefore,
+  isRenterDueOnDate,
+} from "@/lib/billing-dates";
+import {
+  computeCashPaymentDetails,
+  computeMonthlyBillBreakdown,
+  matchesPaymentCollectionFilter,
+} from "@/lib/billing-engine";
 import { greetingFor } from "@/lib/format";
 
 describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Alerts & Email", () => {
@@ -73,15 +82,22 @@ describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Aler
       expect(res.waterAmount).toBe(315);
     });
 
-    it("filters renters by exact billing anniversary and handles month-end clamping", () => {
+    it("filters renters by exact billing anniversary, move-in day, overdue unbilled, and month-end clamping", () => {
+      // Move-in 2026-12-21 is eligible on 2026-12-21 and on 2027-01-21
+      expect(isRenterDueOnDate("2026-12-21", "2026-12-21")).toBe(true);
       expect(isRenterDueOnDate("2026-12-21", "2027-01-21")).toBe(true);
       expect(isRenterDueOnDate("2026-12-10", "2027-01-21")).toBe(false);
-      expect(isRenterDueOnDate("2026-12-21", "2026-12-21")).toBe(false);
       expect(getBillingAnniversaries("2026-01-31", 2)).toEqual(["2026-02-28", "2026-03-31"]);
 
-      const period = getBillingPeriodForDueDate("2027-01-21");
-      expect(period.periodStart).toBe("2026-12-21");
-      expect(period.periodEnd).toBe("2027-01-20");
+      const latestOverdue = getLatestAnniversaryOnOrBefore("2026-12-10", "2026-12-21");
+      expect(latestOverdue).toEqual({ anniversaryDate: "2026-12-10", isExactDueDate: false });
+
+      const periodDec = getBillingPeriodForDueDate("2026-12-21");
+      expect(periodDec.billingPeriodKey).toBe("2026-12-01");
+      const periodJan = getBillingPeriodForDueDate("2027-01-21");
+      expect(periodJan.billingPeriodKey).toBe("2027-01-01");
+      expect(periodJan.periodStart).toBe("2026-12-21");
+      expect(periodJan.periodEnd).toBe("2027-01-20");
     });
   });
 
@@ -147,6 +163,35 @@ describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Aler
       const svg = buildCode128SvgMarkup("ABL-REC-261221-A1B2");
       expect(svg).toContain("<svg");
       expect(svg).toContain("ABL-REC-261221-A1B2");
+    });
+
+    it("filters Payment Collection invoices across outstanding, unpaid, with_balance, paid, and all", () => {
+      const unpaid = { total_amount: 3500, amount_paid: 0, balance: 3500, status: "unpaid" };
+      const partial = { total_amount: 3500, amount_paid: 1500, balance: 2000, status: "partial" };
+      const paid = { total_amount: 3500, amount_paid: 3500, balance: 0, status: "paid" };
+
+      // Default (outstanding) excludes fully paid
+      expect(matchesPaymentCollectionFilter(unpaid, "outstanding")).toBe(true);
+      expect(matchesPaymentCollectionFilter(partial, "outstanding")).toBe(true);
+      expect(matchesPaymentCollectionFilter(paid, "outstanding")).toBe(false);
+
+      // Unpaid shows only unpaid
+      expect(matchesPaymentCollectionFilter(unpaid, "unpaid")).toBe(true);
+      expect(matchesPaymentCollectionFilter(partial, "unpaid")).toBe(false);
+
+      // With Balance shows unpaid + partial, excludes paid
+      expect(matchesPaymentCollectionFilter(unpaid, "with_balance")).toBe(true);
+      expect(matchesPaymentCollectionFilter(partial, "with_balance")).toBe(true);
+      expect(matchesPaymentCollectionFilter(paid, "with_balance")).toBe(false);
+
+      // Fully Paid shows only settled
+      expect(matchesPaymentCollectionFilter(paid, "paid")).toBe(true);
+      expect(matchesPaymentCollectionFilter(partial, "paid")).toBe(false);
+
+      // All Statuses shows all three
+      expect(matchesPaymentCollectionFilter(unpaid, "all")).toBe(true);
+      expect(matchesPaymentCollectionFilter(partial, "all")).toBe(true);
+      expect(matchesPaymentCollectionFilter(paid, "all")).toBe(true);
     });
   });
 

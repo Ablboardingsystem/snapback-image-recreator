@@ -23,7 +23,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { fieldErrors } from "@/lib/auth";
-import { formatShortDate, getBillingAnniversaries, getBillingDueDay, isValidIsoDate } from "@/lib/billing-dates";
+import {
+  formatShortDate,
+  getBillingAnniversaries,
+  getBillingDueDay,
+  getNextDueDate,
+  isValidIsoDate,
+} from "@/lib/billing-dates";
 import type { InternetBillingType, WaterBillingMode } from "@/lib/billing-engine";
 import { formatPeso } from "@/lib/format";
 import {
@@ -119,7 +125,8 @@ function RentersPage() {
   const [numberOfOccupants, setNumberOfOccupants] = useState("1");
   const [internetFee, setInternetFee] = useState("0");
   const [internetBillingType, setInternetBillingType] = useState<InternetBillingType>("included");
-  const [billingDueDay, setBillingDueDay] = useState("");
+  const [formRoomId, setFormRoomId] = useState("");
+  const [formMoveInDate, setFormMoveInDate] = useState(todayManila);
   const [initialBalance, setInitialBalance] = useState("0");
   const [editMonthlyRent, setEditMonthlyRent] = useState("0");
   const [editDeposit, setEditDeposit] = useState("0");
@@ -185,8 +192,14 @@ function RentersPage() {
       const occupants = Math.max(1, Math.floor(Number(numberOfOccupants) || 1));
       const netFee = Math.max(0, Number(internetFee) || 0);
       const initBal = Math.max(0, Number(initialBalance) || 0);
-      const dueDayNum = billingDueDay.trim() ? Math.min(31, Math.max(1, Math.floor(Number(billingDueDay)))) : null;
       const dbStatus = displayStatus === "active" ? "active" : "inactive";
+
+      if (formRoomId && !isValidIsoDate(formMoveInDate)) {
+        throw new Error("Enter a valid move-in date.");
+      }
+      const agreedRent = Math.max(0, Number(editMonthlyRent) || 0);
+      const agreedDeposit = Math.max(0, Number(editDeposit) || 0);
+      const selectedRoomObj = (roomsQuery.data ?? []).find((rm) => rm.id === formRoomId);
 
       setErrors({});
       let renterId = editing?.id ?? "";
@@ -199,21 +212,52 @@ function RentersPage() {
         if (error) throw error;
 
         const activeAssign = editing.room_assignments.find((a) => a.status === "active");
-        if (activeAssign) {
-          if (displayStatus !== "active") {
+        if (displayStatus !== "active") {
+          if (activeAssign) {
             const { error: endErr } = await supabase
               .from("room_assignments")
               .update({ status: "ended", end_date: todayManila() })
               .eq("id", activeAssign.id);
             if (endErr) throw endErr;
-          } else {
-            const updatedRent = Math.max(0, Number(editMonthlyRent) || 0);
-            const updatedDep = Math.max(0, Number(editDeposit) || 0);
-            const { error: rentErr } = await supabase
+          }
+        } else if (formRoomId) {
+          if (activeAssign && activeAssign.room_id === formRoomId) {
+            const { error: updErr } = await supabase
               .from("room_assignments")
-              .update({ monthly_rent: updatedRent, deposit_amount: updatedDep })
+              .update({
+                start_date: formMoveInDate,
+                monthly_rent: agreedRent,
+                deposit_amount: agreedDeposit,
+              })
               .eq("id", activeAssign.id);
-            if (rentErr) throw rentErr;
+            if (updErr) throw updErr;
+          } else {
+            if (activeAssign) {
+              const { error: endErr } = await supabase
+                .from("room_assignments")
+                .update({ status: "ended", end_date: todayManila() })
+                .eq("id", activeAssign.id);
+              if (endErr) throw endErr;
+            }
+            const { error: insAssignErr } = await supabase.from("room_assignments").insert({
+              renter_id: editing.id,
+              room_id: formRoomId,
+              start_date: formMoveInDate,
+              monthly_rent: agreedRent,
+              deposit_amount: agreedDeposit,
+              status: "active",
+            });
+            if (insAssignErr) throw insAssignErr;
+          }
+
+          if (selectedRoomObj && Number(selectedRoomObj.monthly_rent) !== agreedRent) {
+            await supabase.from("audit_logs").insert({
+              action: "override_renter_rent",
+              entity_type: "room_assignments",
+              entity_id: editing.id,
+              old_data: { room_default_rent: selectedRoomObj.monthly_rent },
+              new_data: { agreed_monthly_rent: agreedRent, room_id: formRoomId },
+            });
           }
         }
       } else {
@@ -224,13 +268,36 @@ function RentersPage() {
           .single();
         if (error) throw error;
         renterId = inserted.id;
+
+        if (displayStatus === "active" && formRoomId) {
+          const { error: insAssignErr } = await supabase.from("room_assignments").insert({
+            renter_id: renterId,
+            room_id: formRoomId,
+            start_date: formMoveInDate,
+            monthly_rent: agreedRent,
+            deposit_amount: agreedDeposit,
+            status: "active",
+          });
+          if (insAssignErr) throw insAssignErr;
+
+          if (selectedRoomObj && Number(selectedRoomObj.monthly_rent) !== agreedRent) {
+            await supabase.from("audit_logs").insert({
+              action: "override_renter_rent",
+              entity_type: "room_assignments",
+              entity_id: renterId,
+              old_data: { room_default_rent: selectedRoomObj.monthly_rent },
+              new_data: { agreed_monthly_rent: agreedRent, room_id: formRoomId },
+            });
+          }
+        }
       }
 
+      const derivedDueDay = formRoomId && isValidIsoDate(formMoveInDate) ? getBillingDueDay(formMoveInDate) : null;
       await saveRenterPrefs(renterId, {
         internetFee: netFee,
         internetBillingType,
         numberOfOccupants: occupants,
-        billingDueDay: dueDayNum,
+        billingDueDay: derivedDueDay,
         initialBalance: initBal,
         displayStatus,
         waterModeOverride: waterModeOverride === "default" ? null : waterModeOverride,
@@ -360,7 +427,8 @@ function RentersPage() {
     setNumberOfOccupants("1");
     setInternetFee("0");
     setInternetBillingType("included");
-    setBillingDueDay("");
+    setFormRoomId("");
+    setFormMoveInDate(todayManila());
     setInitialBalance("0");
     setEditMonthlyRent("0");
     setEditDeposit("0");
@@ -385,7 +453,8 @@ function RentersPage() {
     setNumberOfOccupants(String(p.numberOfOccupants));
     setInternetFee(String(p.internetFee));
     setInternetBillingType(p.internetBillingType);
-    setBillingDueDay(p.billingDueDay ? String(p.billingDueDay) : active ? String(getBillingDueDay(active.start_date) ?? "") : "");
+    setFormRoomId(active?.room_id ?? "");
+    setFormMoveInDate(active?.start_date ?? todayManila());
     setInitialBalance(String(p.initialBalance));
     setEditMonthlyRent(active ? String(active.monthly_rent) : "0");
     setEditDeposit(active ? String(active.deposit_amount) : "0");
@@ -410,6 +479,16 @@ function RentersPage() {
       return activeCount < room.max_occupants;
     });
   }, [roomsQuery.data]);
+
+  const eligibleFormRooms = useMemo(() => {
+    const currentRoomId = editing?.room_assignments.find((a) => a.status === "active")?.room_id;
+    return (roomsQuery.data ?? []).filter((room) => {
+      if (room.id === currentRoomId) return true;
+      if (room.status === "maintenance") return false;
+      const activeCount = room.room_assignments.filter((a) => a.status === "active").length;
+      return activeCount < room.max_occupants;
+    });
+  }, [roomsQuery.data, editing]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -608,9 +687,64 @@ function RentersPage() {
 
             <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Rental, Utility & Internet Billing Settings
+                Room Assignment, Move-in Date & Billing Settings
               </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label>Room Selection</Label>
+                  <Select
+                    value={formRoomId || "unassigned"}
+                    onValueChange={(id) => {
+                      if (id === "unassigned") {
+                        setFormRoomId("");
+                        return;
+                      }
+                      setFormRoomId(id);
+                      const room = eligibleFormRooms.find((r) => r.id === id);
+                      if (room) setEditMonthlyRent(String(room.monthly_rent));
+                    }}
+                  >
+                    <SelectTrigger><SelectValue placeholder="Select room from Rooms module" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unassigned">No Room Assigned</SelectItem>
+                      {eligibleFormRooms.map((rm) => {
+                        const count = rm.room_assignments.filter((a) => a.status === "active").length;
+                        return (
+                          <SelectItem key={rm.id} value={rm.id}>
+                            Room {rm.room_number} — {formatPeso(Number(rm.monthly_rent))} ({count}/{rm.max_occupants})
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-movein">Move-in Date *</Label>
+                  <Input
+                    id="r-movein"
+                    type="date"
+                    value={formMoveInDate}
+                    onChange={(e) => setFormMoveInDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {formRoomId && isValidIsoDate(formMoveInDate) && (
+                <div className="rounded-md border border-border bg-background/60 px-3 py-2 text-xs text-muted-foreground">
+                  Billing Anniversary: <strong className="text-foreground">Every {getBillingDueDay(formMoveInDate)} of the month</strong>
+                  {" · "}Next Due Date: <strong className="text-foreground">{formatShortDate(getNextDueDate(formMoveInDate))}</strong>
+                </div>
+              )}
+
               <div className="grid gap-4 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-edit-rent">Monthly Rent (₱)</Label>
+                  <Input id="r-edit-rent" type="number" step="0.01" min="0" value={editMonthlyRent} onChange={(e) => setEditMonthlyRent(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-edit-dep">Security Deposit (₱)</Label>
+                  <Input id="r-edit-dep" type="number" step="0.01" min="0" value={editDeposit} onChange={(e) => setEditDeposit(e.target.value)} />
+                </div>
                 <div className="space-y-1.5">
                   <Label>Renter Status</Label>
                   <Select value={displayStatus} onValueChange={(v) => setDisplayStatus(v as RenterDisplayStatus)}>
@@ -625,10 +759,6 @@ function RentersPage() {
                 <div className="space-y-1.5">
                   <Label htmlFor="r-occ">Number of Occupants</Label>
                   <Input id="r-occ" type="number" min="1" value={numberOfOccupants} onChange={(e) => setNumberOfOccupants(e.target.value)} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="r-due">Billing Due Day (1-31)</Label>
-                  <Input id="r-due" type="number" min="1" max="31" placeholder="Auto from move-in" value={billingDueDay} onChange={(e) => setBillingDueDay(e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="r-net">Monthly Internet Fee (₱)</Label>
@@ -649,19 +779,6 @@ function RentersPage() {
                   <Input id="r-init-bal" type="number" step="0.01" min="0" value={initialBalance} onChange={(e) => setInitialBalance(e.target.value)} />
                 </div>
               </div>
-
-              {editingActiveAssign && (
-                <div className="grid gap-4 sm:grid-cols-2 border-t border-border pt-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="r-edit-rent">Agreed Monthly Room Rent (₱)</Label>
-                    <Input id="r-edit-rent" type="number" step="0.01" min="0" value={editMonthlyRent} onChange={(e) => setEditMonthlyRent(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="r-edit-dep">Security Deposit (₱)</Label>
-                    <Input id="r-edit-dep" type="number" step="0.01" min="0" value={editDeposit} onChange={(e) => setEditDeposit(e.target.value)} />
-                  </div>
-                </div>
-              )}
 
               <div className="grid gap-4 sm:grid-cols-2 border-t border-border pt-3">
                 <div className="space-y-1.5">

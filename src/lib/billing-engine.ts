@@ -194,3 +194,21 @@ export function computeCashPaymentDetails(params: {
     nextStatus: remainingAfter <= 0 ? "paid" : "partial",
   };
 }
+
+export type PaymentCollectionFilter = "outstanding" | "unpaid" | "with_balance" | "paid" | "all";
+
+export function matchesPaymentCollectionFilter(
+  bill: { total_amount: number; amount_paid: number; balance?: number | null; status: string },
+  filter: PaymentCollectionFilter,
+): boolean {
+  if (bill.status === "void") return false;
+  const total = round2(Math.max(0, Number(bill.total_amount ?? 0)));
+  const paid = round2(Math.max(0, Number(bill.amount_paid ?? 0)));
+  const remaining = round2(Math.max(0, bill.balance !== null && bill.balance !== undefined ? Number(bill.balance) : total - paid));
+
+  if (filter === "outstanding") return remaining > 0;
+  if (filter === "unpaid") return paid <= 0 && remaining > 0;
+  if (filter === "with_balance") return remaining > 0;
+  if (filter === "paid") return remaining <= 0;
+  return true;
+}

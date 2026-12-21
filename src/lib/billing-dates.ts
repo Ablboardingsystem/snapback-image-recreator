@@ -75,38 +75,51 @@ export function getBillingDueDay(moveInIsoDate: string): number | null {
 }
 
 /**
- * Checks whether a renter's recurring monthly billing anniversary falls on `targetIsoDate`.
- * Supports custom due day override and month-end clamping (e.g., Jan 29/30/31 -> Feb 28/29).
- * The first recurring bill becomes due 1 month after move-in (never on move-in day itself).
+ * Checks whether a renter's monthly billing anniversary falls on `targetIsoDate`
+ * (including the move-in date itself for the initial cycle, and month-end clamping
+ * for days 29/30/31 in shorter months).
  */
 export function isRenterDueOnDate(
   moveInIsoDate: string,
   targetIsoDate: string,
-  customDueDay?: number | null,
 ): boolean {
   if (!isValidIsoDate(moveInIsoDate) || !isValidIsoDate(targetIsoDate)) return false;
-  if (targetIsoDate <= moveInIsoDate) return false;
+  if (targetIsoDate < moveInIsoDate) return false;
+  if (targetIsoDate === moveInIsoDate) return true;
 
-  const anchorDay =
-    customDueDay && customDueDay >= 1 && customDueDay <= 31
-      ? customDueDay
-      : Number(moveInIsoDate.split("-")[2]);
-
+  const anchorDay = Number(moveInIsoDate.split("-")[2]);
   const [tYear = 0, tMonth = 1, tDay = 1] = targetIsoDate.split("-").map(Number);
   const clampedTargetDay = Math.min(anchorDay, daysInMonth(tYear, tMonth));
-  if (tDay !== clampedTargetDay) return false;
+  return tDay === clampedTargetDay;
+}
 
-  // Ensure at least one billing cycle has elapsed since move-in when using move-in anchor
-  if (!customDueDay) {
-    const firstDue = addMonthsClamped(moveInIsoDate, 1);
-    return targetIsoDate >= firstDue;
+/**
+ * Returns the most recent billing anniversary <= `targetIsoDate` (or null if `targetIsoDate < moveInIsoDate`),
+ * and whether it is due on `targetIsoDate` or overdue from an earlier anniversary.
+ */
+export function getLatestAnniversaryOnOrBefore(
+  moveInIsoDate: string,
+  targetIsoDate: string,
+): { anniversaryDate: string; isExactDueDate: boolean } | null {
+  if (!isValidIsoDate(moveInIsoDate) || !isValidIsoDate(targetIsoDate)) return null;
+  if (targetIsoDate < moveInIsoDate) return null;
+
+  let latest = moveInIsoDate;
+  for (let m = 1; m <= 240; m++) {
+    const candidate = addMonthsClamped(moveInIsoDate, m);
+    if (candidate > targetIsoDate) break;
+    latest = candidate;
   }
-  return true;
+  return {
+    anniversaryDate: latest,
+    isExactDueDate: latest === targetIsoDate,
+  };
 }
 
 /**
  * Returns the billing period covered for a bill due on `dueIsoDate`.
- * Example: Move-in 2026-12-21 -> Due 2027-01-21 -> Period 2026-12-21 to 2027-01-20 ("Dec 21 – Jan 20").
+ * Uses the due date's YYYY-MM-01 as the unique `billingPeriodKey` so each monthly
+ * anniversary (including move-in month and subsequent months) maps 1-to-1.
  */
 export function getBillingPeriodForDueDate(dueIsoDate: string): {
   periodStart: string;
@@ -136,7 +149,7 @@ export function getBillingPeriodForDueDate(dueIsoDate: string): {
     periodStart,
     periodEnd,
     dueDate: dueIsoDate,
-    billingPeriodKey: `${periodStart.slice(0, 7)}-01`,
+    billingPeriodKey: `${dueIsoDate.slice(0, 7)}-01`,
     periodLabel: `${fmt(periodStart)} – ${fmt(periodEnd)}`,
   };
 }

@@ -32,6 +32,8 @@ import {
   computePaymentReversal,
   formatBillStatusLabel,
   isPaymentReversed,
+  matchesPaymentCollectionFilter,
+  type PaymentCollectionFilter,
   type PaymentMethod,
 } from "@/lib/billing-engine";
 import { formatPeso, manilaTodayIso } from "@/lib/format";
@@ -59,7 +61,7 @@ function manilaDateTimeLocal() {
 function PaymentsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue">("all");
+  const [statusFilter, setStatusFilter] = useState<PaymentCollectionFilter>("outstanding");
   const [dateFilter, setDateFilter] = useState("");
   const [roomFilter, setRoomFilter] = useState("all");
 
@@ -372,7 +374,7 @@ function PaymentsPage() {
     onError: (err: Error) => toast.error(err.message),
   });
 
-  const bills = billsQuery.data ?? [];
+  const bills = useMemo(() => billsQuery.data ?? [], [billsQuery.data]);
   const payments = paymentsQuery.data ?? [];
   const today = manilaTodayIso();
   const thisMonth = today.slice(0, 7);
@@ -385,11 +387,11 @@ function PaymentsPage() {
     .filter((p) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(p.payment_date)).slice(0, 7) === thisMonth)
     .reduce((sum, p) => sum + Number(p.amount), 0);
 
-  const openBills = bills.filter((b) => b.status !== "paid");
-  const totalOutstanding = openBills.reduce((sum, b) => sum + Math.max(0, Number(b.balance ?? 0)), 0);
-  const fullyPaidCount = bills.filter((b) => b.status === "paid").length;
-  const partialCount = bills.filter((b) => b.status === "partial").length;
-  const overdueCount = bills.filter((b) => formatBillStatusLabel(b.status, b.due_date).tone === "overdue").length;
+  const openBills = bills.filter((b) => matchesPaymentCollectionFilter(b, "outstanding"));
+  const totalOutstanding = openBills.reduce((sum, b) => sum + Math.max(0, Number(b.balance ?? Number(b.total_amount) - Number(b.amount_paid))), 0);
+  const fullyPaidCount = bills.filter((b) => matchesPaymentCollectionFilter(b, "paid")).length;
+  const partialCount = bills.filter((b) => Number(b.amount_paid) > 0 && matchesPaymentCollectionFilter(b, "outstanding")).length;
+  const overdueCount = openBills.filter((b) => formatBillStatusLabel(b.status, b.due_date).tone === "overdue").length;
 
   const uniqueRooms = useMemo(() => {
     const set = new Set<string>();
@@ -403,8 +405,7 @@ function PaymentsPage() {
   const filteredBills = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bills.filter((b) => {
-      const st = formatBillStatusLabel(b.status, b.due_date);
-      if (statusFilter !== "all" && st.tone !== statusFilter) return false;
+      if (!matchesPaymentCollectionFilter(b, statusFilter)) return false;
       const roomNum = (b.rooms as { room_number?: string } | null)?.room_number ?? "";
       if (roomFilter !== "all" && roomNum !== roomFilter) return false;
       if (dateFilter && b.due_date !== dateFilter && b.billing_period !== dateFilter) return false;
@@ -545,14 +546,14 @@ function PaymentsPage() {
                 className="pl-9"
               />
             </div>
-            <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
+            <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as PaymentCollectionFilter)}>
               <SelectTrigger><SelectValue placeholder="Payment Status" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="outstanding">Outstanding (Unpaid & With Balance)</SelectItem>
                 <SelectItem value="unpaid">Unpaid</SelectItem>
-                <SelectItem value="partial">Partially Paid</SelectItem>
+                <SelectItem value="with_balance">With Balance</SelectItem>
                 <SelectItem value="paid">Fully Paid</SelectItem>
-                <SelectItem value="overdue">Overdue</SelectItem>
+                <SelectItem value="all">All Statuses</SelectItem>
               </SelectContent>
             </Select>
             <Select value={roomFilter} onValueChange={setRoomFilter}>

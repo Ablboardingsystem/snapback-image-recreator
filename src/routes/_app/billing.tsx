@@ -18,8 +18,8 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   formatShortDate,
   getBillingPeriodForDueDate,
+  getLatestAnniversaryOnOrBefore,
   getNextDueDate,
-  isRenterDueOnDate,
 } from "@/lib/billing-dates";
 import {
   computeMonthlyBillBreakdown,
@@ -122,17 +122,29 @@ function BillingPage() {
   const roomWaterPrefsQuery = useQuery({ queryKey: ["room-water-prefs"], queryFn: fetchAllRoomWaterPrefs });
   const waterReadingsQuery = useQuery({ queryKey: ["water-meter-readings"], queryFn: fetchWaterMeterReadings });
 
-  const renterPrefsMap = renterPrefsQuery.data ?? {};
+  const renterPrefsMap = useMemo(() => renterPrefsQuery.data ?? {}, [renterPrefsQuery.data]);
   const roomWaterMap = roomWaterPrefsQuery.data ?? {};
+
+  const existingBillKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const b of billsQuery.data ?? []) {
+      if (b.status === "void") continue;
+      keys.add(`${b.renter_id}::${b.room_id}::${b.billing_period}`);
+    }
+    return keys;
+  }, [billsQuery.data]);
 
   const eligibleAssignments = useMemo(() => {
     const list = assignmentsQuery.data ?? [];
     if (showAllActive) return list;
     return list.filter((a) => {
-      const prefs = renterPrefsMap[a.renter_id];
-      return isRenterDueOnDate(a.start_date, billingDate, prefs?.billingDueDay ?? null);
+      const latest = getLatestAnniversaryOnOrBefore(a.start_date, billingDate);
+      if (!latest) return false;
+      const periodKey = getBillingPeriodForDueDate(latest.anniversaryDate).billingPeriodKey;
+      const alreadyBilled = existingBillKeys.has(`${a.renter_id}::${a.room_id}::${periodKey}`);
+      return !alreadyBilled;
     });
-  }, [assignmentsQuery.data, renterPrefsMap, billingDate, showAllActive]);
+  }, [assignmentsQuery.data, existingBillKeys, billingDate, showAllActive]);
 
   const selectedAssign = useMemo(
     () => (assignmentsQuery.data ?? []).find((a) => a.id === selectedAssignmentId) ?? null,
@@ -149,10 +161,8 @@ function BillingPage() {
     const roomWater = roomWaterMap[assign.room_id];
     const warnings: string[] = [];
 
-    const dueIso =
-      isRenterDueOnDate(assign.start_date, targetDate, renterPrefs.billingDueDay)
-        ? targetDate
-        : getNextDueDate(assign.start_date, targetDate);
+    const latest = getLatestAnniversaryOnOrBefore(assign.start_date, targetDate);
+    const dueIso = latest ? latest.anniversaryDate : getNextDueDate(assign.start_date, targetDate);
 
     const periodInfo = getBillingPeriodForDueDate(dueIso);
     const periodKey = periodInfo.billingPeriodKey;
@@ -703,10 +713,13 @@ function BillingPage() {
                         {eligibleAssignments.map((a) => {
                           const rName = (a.renters as { full_name?: string } | null)?.full_name ?? "Renter";
                           const rmNum = (a.rooms as { room_number?: string } | null)?.room_number ?? "—";
-                          const p = renterPrefsMap[a.renter_id];
-                          const nextDue = isRenterDueOnDate(a.start_date, billingDate, p?.billingDueDay ?? null)
-                            ? billingDate
-                            : getNextDueDate(a.start_date, billingDate);
+                          const latest = getLatestAnniversaryOnOrBefore(a.start_date, billingDate);
+                          const nextDue = latest ? latest.anniversaryDate : getNextDueDate(a.start_date, billingDate);
+                          const dueBadge = latest
+                            ? latest.isExactDueDate
+                              ? "Due Today"
+                              : "Overdue Unbilled"
+                            : "Upcoming";
                           return (
                             <CommandItem
                               key={a.id}
@@ -731,7 +744,7 @@ function BillingPage() {
                                   <span>{formatPeso(Number(a.monthly_rent))}</span>
                                 </div>
                                 <div className="text-muted-foreground">
-                                  Move-in: {formatShortDate(a.start_date)} · Due: {formatShortDate(nextDue)} · Active
+                                  Move-in: {formatShortDate(a.start_date)} · Due: {formatShortDate(nextDue)} · {dueBadge}
                                 </div>
                               </div>
                             </CommandItem>

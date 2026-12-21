@@ -23,8 +23,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { fieldErrors } from "@/lib/auth";
-import { formatShortDate, getBillingAnniversaries, isValidIsoDate } from "@/lib/billing-dates";
+import { formatShortDate, getBillingAnniversaries, getBillingDueDay, isValidIsoDate } from "@/lib/billing-dates";
+import type { InternetBillingType, WaterBillingMode } from "@/lib/billing-engine";
 import { formatPeso } from "@/lib/format";
+import {
+  DEFAULT_RENTER_PREFS,
+  fetchAllRenterPrefs,
+  saveRenterPrefs,
+  type RenterDisplayStatus,
+} from "@/lib/renter-prefs";
 
 export const Route = createFileRoute("/_app/renters")({
   head: () => ({ meta: [{ title: "Renters | ABL Boarding House" }] }),
@@ -85,10 +92,16 @@ function todayManila() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
 }
 
+function statusBadgeLabel(dbStatus: string, displayStatus?: RenterDisplayStatus) {
+  if (dbStatus === "active") return { label: "Active", variant: "default" as const };
+  if (displayStatus === "moved_out") return { label: "Moved Out", variant: "secondary" as const };
+  return { label: "Archived", variant: "secondary" as const };
+}
+
 function RentersPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "active" | "inactive" | "assigned" | "unassigned">("all");
+  const [filter, setFilter] = useState<"all" | "active" | "moved_out" | "inactive" | "assigned" | "unassigned">("all");
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<RenterRow | null>(null);
@@ -102,6 +115,16 @@ function RentersPage() {
   const [emergencyName, setEmergencyName] = useState("");
   const [emergencyMobile, setEmergencyMobile] = useState("");
   const [notes, setNotes] = useState("");
+  const [displayStatus, setDisplayStatus] = useState<RenterDisplayStatus>("active");
+  const [numberOfOccupants, setNumberOfOccupants] = useState("1");
+  const [internetFee, setInternetFee] = useState("0");
+  const [internetBillingType, setInternetBillingType] = useState<InternetBillingType>("included");
+  const [billingDueDay, setBillingDueDay] = useState("");
+  const [initialBalance, setInitialBalance] = useState("0");
+  const [editMonthlyRent, setEditMonthlyRent] = useState("0");
+  const [editDeposit, setEditDeposit] = useState("0");
+  const [waterModeOverride, setWaterModeOverride] = useState<"default" | WaterBillingMode>("default");
+  const [waterRateOverride, setWaterRateOverride] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   // Move-in form state
@@ -124,6 +147,11 @@ function RentersPage() {
     },
   });
 
+  const prefsQuery = useQuery({
+    queryKey: ["renter-billing-prefs"],
+    queryFn: fetchAllRenterPrefs,
+  });
+
   const roomsQuery = useQuery({
     queryKey: ["renter-room-options"],
     queryFn: async () => {
@@ -135,6 +163,8 @@ function RentersPage() {
       return (data ?? []) as unknown as RoomOption[];
     },
   });
+
+  const prefsMap = prefsQuery.data ?? {};
 
   const saveRenterMutation = useMutation({
     mutationFn: async () => {
@@ -151,19 +181,69 @@ function RentersPage() {
         setErrors(fieldErrors(parsed.error));
         throw new Error("Please fix the highlighted fields.");
       }
+
+      const occupants = Math.max(1, Math.floor(Number(numberOfOccupants) || 1));
+      const netFee = Math.max(0, Number(internetFee) || 0);
+      const initBal = Math.max(0, Number(initialBalance) || 0);
+      const dueDayNum = billingDueDay.trim() ? Math.min(31, Math.max(1, Math.floor(Number(billingDueDay)))) : null;
+      const dbStatus = displayStatus === "active" ? "active" : "inactive";
+
       setErrors({});
+      let renterId = editing?.id ?? "";
+
       if (editing) {
-        const { error } = await supabase.from("renters").update(parsed.data).eq("id", editing.id);
+        const { error } = await supabase
+          .from("renters")
+          .update({ ...parsed.data, status: dbStatus })
+          .eq("id", editing.id);
         if (error) throw error;
+
+        const activeAssign = editing.room_assignments.find((a) => a.status === "active");
+        if (activeAssign) {
+          if (displayStatus !== "active") {
+            const { error: endErr } = await supabase
+              .from("room_assignments")
+              .update({ status: "ended", end_date: todayManila() })
+              .eq("id", activeAssign.id);
+            if (endErr) throw endErr;
+          } else {
+            const updatedRent = Math.max(0, Number(editMonthlyRent) || 0);
+            const updatedDep = Math.max(0, Number(editDeposit) || 0);
+            const { error: rentErr } = await supabase
+              .from("room_assignments")
+              .update({ monthly_rent: updatedRent, deposit_amount: updatedDep })
+              .eq("id", activeAssign.id);
+            if (rentErr) throw rentErr;
+          }
+        }
       } else {
-        const { error } = await supabase.from("renters").insert(parsed.data);
+        const { data: inserted, error } = await supabase
+          .from("renters")
+          .insert({ ...parsed.data, status: dbStatus })
+          .select("id")
+          .single();
         if (error) throw error;
+        renterId = inserted.id;
       }
+
+      await saveRenterPrefs(renterId, {
+        internetFee: netFee,
+        internetBillingType,
+        numberOfOccupants: occupants,
+        billingDueDay: dueDayNum,
+        initialBalance: initBal,
+        displayStatus,
+        waterModeOverride: waterModeOverride === "default" ? null : waterModeOverride,
+        waterRateOverride: waterRateOverride.trim() ? Math.max(0, Number(waterRateOverride) || 0) : null,
+      });
     },
     onSuccess: () => {
-      toast.success(editing ? "Renter updated" : "Renter added");
+      toast.success(editing ? "Renter updated (historical bills preserved)" : "Renter added");
       setFormOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["renter-billing-prefs"] });
+      void queryClient.invalidateQueries({ queryKey: ["active-assignments-for-billing"] });
+      void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
     },
     onError: (err: Error) => {
       if (err.message !== "Please fix the highlighted fields.") toast.error(err.message);
@@ -191,31 +271,48 @@ function RentersPage() {
       if (assigningRenter.status !== "active") {
         await supabase.from("renters").update({ status: "active" }).eq("id", assigningRenter.id);
       }
+
+      const existingPrefs = prefsMap[assigningRenter.id] ?? DEFAULT_RENTER_PREFS;
+      await saveRenterPrefs(assigningRenter.id, {
+        ...existingPrefs,
+        displayStatus: "active",
+        billingDueDay: existingPrefs.billingDueDay ?? getBillingDueDay(moveInDate),
+      });
     },
     onSuccess: () => {
       toast.success("Room assigned and room status updated");
       setAssigningRenter(null);
       void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["renter-billing-prefs"] });
       void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
       void queryClient.invalidateQueries({ queryKey: ["renter-room-options"] });
+      void queryClient.invalidateQueries({ queryKey: ["active-assignments-for-billing"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const moveOutMutation = useMutation({
-    mutationFn: async (assignmentId: string) => {
-      const { error } = await supabase
-        .from("room_assignments")
-        .update({ status: "ended", end_date: todayManila() })
-        .eq("id", assignmentId);
-      if (error) throw error;
+    mutationFn: async (renter: RenterRow) => {
+      const activeAssign = renter.room_assignments.find((a) => a.status === "active");
+      if (activeAssign) {
+        const { error } = await supabase
+          .from("room_assignments")
+          .update({ status: "ended", end_date: todayManila() })
+          .eq("id", activeAssign.id);
+        if (error) throw error;
+      }
+      await supabase.from("renters").update({ status: "inactive" }).eq("id", renter.id);
+      const existingPrefs = prefsMap[renter.id] ?? DEFAULT_RENTER_PREFS;
+      await saveRenterPrefs(renter.id, { ...existingPrefs, displayStatus: "moved_out" });
     },
     onSuccess: () => {
       toast.success("Renter moved out and room status updated");
       void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["renter-billing-prefs"] });
       void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
       void queryClient.invalidateQueries({ queryKey: ["renter-room-options"] });
+      void queryClient.invalidateQueries({ queryKey: ["active-assignments-for-billing"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
     },
     onError: (err: Error) => toast.error(err.message),
@@ -231,13 +328,19 @@ function RentersPage() {
           .eq("id", activeAssign.id);
         if (endErr) throw endErr;
       }
-      const nextStatus = renter.status === "active" ? "inactive" : "active";
-      const { error } = await supabase.from("renters").update({ status: nextStatus }).eq("id", renter.id);
+      const nextDbStatus = renter.status === "active" ? "inactive" : "active";
+      const { error } = await supabase.from("renters").update({ status: nextDbStatus }).eq("id", renter.id);
       if (error) throw error;
+      const existingPrefs = prefsMap[renter.id] ?? DEFAULT_RENTER_PREFS;
+      await saveRenterPrefs(renter.id, {
+        ...existingPrefs,
+        displayStatus: nextDbStatus === "active" ? "active" : "archived",
+      });
     },
     onSuccess: () => {
       toast.success("Renter status updated");
       void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["renter-billing-prefs"] });
       void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
     },
@@ -253,11 +356,23 @@ function RentersPage() {
     setEmergencyName("");
     setEmergencyMobile("");
     setNotes("");
+    setDisplayStatus("active");
+    setNumberOfOccupants("1");
+    setInternetFee("0");
+    setInternetBillingType("included");
+    setBillingDueDay("");
+    setInitialBalance("0");
+    setEditMonthlyRent("0");
+    setEditDeposit("0");
+    setWaterModeOverride("default");
+    setWaterRateOverride("");
     setErrors({});
     setFormOpen(true);
   }
 
   function openEdit(r: RenterRow) {
+    const p = prefsMap[r.id] ?? DEFAULT_RENTER_PREFS;
+    const active = r.room_assignments.find((a) => a.status === "active");
     setEditing(r);
     setFullName(r.full_name);
     setMobile(r.mobile);
@@ -266,6 +381,16 @@ function RentersPage() {
     setEmergencyName(r.emergency_contact_name);
     setEmergencyMobile(r.emergency_contact_mobile);
     setNotes(r.notes);
+    setDisplayStatus(r.status === "active" ? "active" : p.displayStatus === "moved_out" ? "moved_out" : "archived");
+    setNumberOfOccupants(String(p.numberOfOccupants));
+    setInternetFee(String(p.internetFee));
+    setInternetBillingType(p.internetBillingType);
+    setBillingDueDay(p.billingDueDay ? String(p.billingDueDay) : active ? String(getBillingDueDay(active.start_date) ?? "") : "");
+    setInitialBalance(String(p.initialBalance));
+    setEditMonthlyRent(active ? String(active.monthly_rent) : "0");
+    setEditDeposit(active ? String(active.deposit_amount) : "0");
+    setWaterModeOverride(p.waterModeOverride ?? "default");
+    setWaterRateOverride(p.waterRateOverride !== null ? String(p.waterRateOverride) : "");
     setErrors({});
     setFormOpen(true);
   }
@@ -290,8 +415,10 @@ function RentersPage() {
     const q = search.trim().toLowerCase();
     return (rentersQuery.data ?? []).filter((r) => {
       const activeAssign = r.room_assignments.find((a) => a.status === "active");
+      const p = prefsMap[r.id];
       if (filter === "active" && r.status !== "active") return false;
-      if (filter === "inactive" && r.status !== "inactive") return false;
+      if (filter === "moved_out" && (r.status === "active" || p?.displayStatus !== "moved_out")) return false;
+      if (filter === "inactive" && (r.status === "active" || p?.displayStatus === "moved_out")) return false;
       if (filter === "assigned" && !activeAssign) return false;
       if (filter === "unassigned" && activeAssign) return false;
       if (!q) return true;
@@ -303,7 +430,7 @@ function RentersPage() {
         (activeAssign?.rooms?.room_number ?? "").toLowerCase().includes(q)
       );
     });
-  }, [rentersQuery.data, search, filter]);
+  }, [rentersQuery.data, prefsMap, search, filter]);
 
   function handleSaveSubmit(e: FormEvent) {
     e.preventDefault();
@@ -315,13 +442,17 @@ function RentersPage() {
     assignMutation.mutate();
   }
 
+  const editingActiveAssign = editing?.room_assignments.find((a) => a.status === "active");
+
   return (
     <div className="space-y-6">
       <Card>
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle>Renter Management</CardTitle>
-            <CardDescription>Manage renter profiles, move-in/move-out assignments, and billing anniversaries.</CardDescription>
+            <CardDescription>
+              Manage renter profiles, room rates, internet fees, occupants, and billing anniversaries.
+            </CardDescription>
           </div>
           <Button onClick={openAdd}>
             <Plus className="mr-1.5 size-4" /> Add Renter
@@ -340,6 +471,7 @@ function RentersPage() {
               <SelectContent>
                 <SelectItem value="all">All Renters</SelectItem>
                 <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="moved_out">Moved Out</SelectItem>
                 <SelectItem value="inactive">Archived</SelectItem>
                 <SelectItem value="assigned">With Room</SelectItem>
                 <SelectItem value="unassigned">Unassigned</SelectItem>
@@ -364,6 +496,8 @@ function RentersPage() {
                     <TableHead>Assigned Room</TableHead>
                     <TableHead>Move-in Date</TableHead>
                     <TableHead>Monthly Rent</TableHead>
+                    <TableHead>Internet</TableHead>
+                    <TableHead>Due Day</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
@@ -371,18 +505,32 @@ function RentersPage() {
                 <TableBody>
                   {filtered.map((r) => {
                     const active = r.room_assignments.find((a) => a.status === "active");
+                    const prefs = prefsMap[r.id] ?? DEFAULT_RENTER_PREFS;
+                    const dueDay = prefs.billingDueDay ?? (active ? getBillingDueDay(active.start_date) : null);
+                    const badge = statusBadgeLabel(r.status, prefs.displayStatus);
                     return (
                       <TableRow key={r.id}>
                         <TableCell className="font-mono text-xs">{formatRenterCode(r.id)}</TableCell>
-                        <TableCell className="font-semibold">{r.full_name}</TableCell>
+                        <TableCell className="font-semibold">
+                          <div>{r.full_name}</div>
+                          <div className="text-[11px] font-normal text-muted-foreground">
+                            {prefs.numberOfOccupants} occupant{prefs.numberOfOccupants > 1 ? "s" : ""}
+                          </div>
+                        </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{r.mobile || r.email || "—"}</TableCell>
                         <TableCell>{active?.rooms ? `Room ${active.rooms.room_number}` : "Unassigned"}</TableCell>
                         <TableCell>{active ? formatShortDate(active.start_date) : "—"}</TableCell>
                         <TableCell>{active ? formatPeso(Number(active.monthly_rent)) : "—"}</TableCell>
+                        <TableCell className="text-xs">
+                          {prefs.internetBillingType === "separate"
+                            ? `${formatPeso(prefs.internetFee)} (Separate)`
+                            : prefs.internetFee > 0
+                              ? `${formatPeso(prefs.internetFee)} (Included)`
+                              : "Included"}
+                        </TableCell>
+                        <TableCell className="text-xs">{dueDay ? `Every ${dueDay}` : "—"}</TableCell>
                         <TableCell>
-                          <Badge variant={r.status === "active" ? "default" : "secondary"}>
-                            {r.status === "active" ? "Active" : "Archived"}
-                          </Badge>
+                          <Badge variant={badge.variant}>{badge.label}</Badge>
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1">
@@ -396,7 +544,7 @@ function RentersPage() {
                               <Button
                                 size="icon"
                                 variant="ghost"
-                                onClick={() => moveOutMutation.mutate(active.id)}
+                                onClick={() => moveOutMutation.mutate(r)}
                                 title="Move out"
                               >
                                 <LogOut className="size-4 text-amber-600" />
@@ -423,10 +571,10 @@ function RentersPage() {
 
       {/* Add / Edit Renter Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? `Edit ${editing.full_name}` : "Add New Renter"}</DialogTitle>
-            <DialogDescription>Renter ID is automatically generated upon creation.</DialogDescription>
+            <DialogDescription>Renter ID is automatically generated upon creation. Historical bills are preserved when rates change.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveSubmit} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
@@ -456,11 +604,91 @@ function RentersPage() {
                 <Label htmlFor="r-emg-mob">Emergency Contact Mobile</Label>
                 <Input id="r-emg-mob" value={emergencyMobile} onChange={(e) => setEmergencyMobile(e.target.value)} />
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="r-notes">Notes</Label>
-                <Textarea id="r-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Rental, Utility & Internet Billing Settings
+              </p>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label>Renter Status</Label>
+                  <Select value={displayStatus} onValueChange={(v) => setDisplayStatus(v as RenterDisplayStatus)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="active">Active</SelectItem>
+                      <SelectItem value="moved_out">Moved Out</SelectItem>
+                      <SelectItem value="archived">Archived</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-occ">Number of Occupants</Label>
+                  <Input id="r-occ" type="number" min="1" value={numberOfOccupants} onChange={(e) => setNumberOfOccupants(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-due">Billing Due Day (1-31)</Label>
+                  <Input id="r-due" type="number" min="1" max="31" placeholder="Auto from move-in" value={billingDueDay} onChange={(e) => setBillingDueDay(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-net">Monthly Internet Fee (₱)</Label>
+                  <Input id="r-net" type="number" step="0.01" min="0" value={internetFee} onChange={(e) => setInternetFee(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Internet Billing Type</Label>
+                  <Select value={internetBillingType} onValueChange={(v) => setInternetBillingType(v as InternetBillingType)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="included">Included in Rent</SelectItem>
+                      <SelectItem value="separate">Separate Charge</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-init-bal">Initial Balance (₱)</Label>
+                  <Input id="r-init-bal" type="number" step="0.01" min="0" value={initialBalance} onChange={(e) => setInitialBalance(e.target.value)} />
+                </div>
+              </div>
+
+              {editingActiveAssign && (
+                <div className="grid gap-4 sm:grid-cols-2 border-t border-border pt-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="r-edit-rent">Agreed Monthly Room Rent (₱)</Label>
+                    <Input id="r-edit-rent" type="number" step="0.01" min="0" value={editMonthlyRent} onChange={(e) => setEditMonthlyRent(e.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="r-edit-dep">Security Deposit (₱)</Label>
+                    <Input id="r-edit-dep" type="number" step="0.01" min="0" value={editDeposit} onChange={(e) => setEditDeposit(e.target.value)} />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2 border-t border-border pt-3">
+                <div className="space-y-1.5">
+                  <Label>Water Billing Mode Override</Label>
+                  <Select value={waterModeOverride} onValueChange={(v) => setWaterModeOverride(v as typeof waterModeOverride)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">Use Room / Global Default</SelectItem>
+                      <SelectItem value="fixed_per_renter">PER RENTER</SelectItem>
+                      <SelectItem value="fixed_per_room">PER ROOM</SelectItem>
+                      <SelectItem value="metered">METERED</SelectItem>
+                      <SelectItem value="included">INCLUDED</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-water-rate">Water Rate Override (₱, optional)</Label>
+                  <Input id="r-water-rate" type="number" step="0.01" min="0" placeholder="Leave blank for default" value={waterRateOverride} onChange={(e) => setWaterRateOverride(e.target.value)} />
+                </div>
               </div>
             </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="r-notes">Notes</Label>
+              <Textarea id="r-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+            </div>
+
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
                 Cancel
@@ -478,7 +706,7 @@ function RentersPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Move-In: {assigningRenter?.full_name}</DialogTitle>
-            <DialogDescription>Assign an available room and set the billing anniversary move-in date.</DialogDescription>
+            <DialogDescription>Assign an available room, override monthly rent if needed, and set the billing anniversary move-in date.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleAssignSubmit} className="space-y-4">
             <div className="space-y-1.5">
@@ -522,9 +750,11 @@ function RentersPage() {
             </div>
             {isValidIsoDate(moveInDate) && (
               <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs">
-                <p className="font-semibold text-foreground">Upcoming Billing Anniversaries</p>
+                <p className="font-semibold text-foreground">
+                  Billing Due Day: Every {getBillingDueDay(moveInDate)} of the month
+                </p>
                 <p className="mt-1 text-muted-foreground">
-                  {getBillingAnniversaries(moveInDate, 4).map(formatShortDate).join(" · ")}
+                  Next anniversaries: {getBillingAnniversaries(moveInDate, 4).map(formatShortDate).join(" · ")}
                 </p>
               </div>
             )}
@@ -547,33 +777,51 @@ function RentersPage() {
             <DialogTitle>{viewing?.full_name}</DialogTitle>
             <DialogDescription className="font-mono">{viewing ? formatRenterCode(viewing.id) : ""}</DialogDescription>
           </DialogHeader>
-          {viewing && (
-            <div className="space-y-4 text-sm">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <span className="text-xs text-muted-foreground">Contact</span>
-                  <p className="font-medium">{viewing.mobile || "—"}</p>
+          {viewing && (() => {
+            const prefs = prefsMap[viewing.id] ?? DEFAULT_RENTER_PREFS;
+            const active = viewing.room_assignments.find((a) => a.status === "active");
+            return (
+              <div className="space-y-4 text-sm">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <span className="text-xs text-muted-foreground">Contact</span>
+                    <p className="font-medium">{viewing.mobile || "—"}</p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Email</span>
+                    <p className="font-medium">{viewing.email || "—"}</p>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-xs text-muted-foreground">Address</span>
+                    <p className="font-medium">{viewing.home_address || "—"}</p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Occupants</span>
+                    <p className="font-medium">{prefs.numberOfOccupants}</p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Internet Fee</span>
+                    <p className="font-medium">
+                      {formatPeso(prefs.internetFee)} ({prefs.internetBillingType === "separate" ? "Separate Charge" : "Included"})
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Initial Balance</span>
+                    <p className="font-medium">{formatPeso(prefs.initialBalance)}</p>
+                  </div>
+                  <div>
+                    <span className="text-xs text-muted-foreground">Water Mode Override</span>
+                    <p className="font-medium">{prefs.waterModeOverride ?? "Global / Room Default"}</p>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-xs text-muted-foreground">Email</span>
-                  <p className="font-medium">{viewing.email || "—"}</p>
-                </div>
-                <div className="col-span-2">
-                  <span className="text-xs text-muted-foreground">Address</span>
-                  <p className="font-medium">{viewing.home_address || "—"}</p>
-                </div>
-              </div>
 
-              {(() => {
-                const active = viewing.room_assignments.find((a) => a.status === "active");
-                if (!active) return null;
-                return (
+                {active && (
                   <div className="rounded-lg border border-border bg-muted/40 p-3">
                     <p className="flex items-center gap-1.5 text-xs font-semibold">
                       <Calendar className="size-3.5 text-primary" /> Billing Anniversary Schedule
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Move-in: {formatShortDate(active.start_date)} · Deposit: {formatPeso(Number(active.deposit_amount))}
+                      Move-in: {formatShortDate(active.start_date)} · Rent: {formatPeso(Number(active.monthly_rent))} · Deposit: {formatPeso(Number(active.deposit_amount))}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {getBillingAnniversaries(active.start_date, 4).map((d) => (
@@ -583,31 +831,31 @@ function RentersPage() {
                       ))}
                     </div>
                   </div>
-                );
-              })()}
-
-              <div>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Room Assignment History</p>
-                {viewing.room_assignments.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No room assignments recorded.</p>
-                ) : (
-                  <ul className="space-y-2">
-                    {viewing.room_assignments.map((a) => (
-                      <li key={a.id} className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
-                        <div>
-                          <span className="font-semibold">Room {a.rooms?.room_number ?? "—"}</span>
-                          <span className="ml-2 text-muted-foreground">
-                            {formatShortDate(a.start_date)} → {a.end_date ? formatShortDate(a.end_date) : "Present"}
-                          </span>
-                        </div>
-                        <Badge variant={a.status === "active" ? "default" : "secondary"}>{a.status}</Badge>
-                      </li>
-                    ))}
-                  </ul>
                 )}
+
+                <div>
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Room Assignment History</p>
+                  {viewing.room_assignments.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No room assignments recorded.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {viewing.room_assignments.map((a) => (
+                        <li key={a.id} className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
+                          <div>
+                            <span className="font-semibold">Room {a.rooms?.room_number ?? "—"}</span>
+                            <span className="ml-2 text-muted-foreground">
+                              {formatShortDate(a.start_date)} → {a.end_date ? formatShortDate(a.end_date) : "Present"}
+                            </span>
+                          </div>
+                          <Badge variant={a.status === "active" ? "default" : "secondary"}>{a.status}</Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>

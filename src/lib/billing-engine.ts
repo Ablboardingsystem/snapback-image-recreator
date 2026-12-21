@@ -1,4 +1,5 @@
 export type WaterBillingMode = "fixed_per_renter" | "fixed_per_room" | "metered" | "included";
+export type InternetBillingType = "included" | "separate";
 
 export interface BillCalculationInput {
   monthlyRent: number;
@@ -7,7 +8,11 @@ export interface BillCalculationInput {
   electricityAmountOverride?: number | null;
   waterMode: WaterBillingMode;
   waterRate: number;
+  waterAmountOverride?: number | null;
+  renterOccupants?: number;
   activeOccupantsInRoom?: number;
+  internetFee?: number;
+  internetBillingType?: InternetBillingType;
   previousBalance: number;
   otherAmount?: number;
 }
@@ -18,8 +23,10 @@ export interface BillCalculationResult {
   electricityRate: number;
   electricityAmount: number;
   waterAmount: number;
+  internetAmount: number;
   previousBalance: number;
   otherAmount: number;
+  subtotalAmount: number;
   totalAmount: number;
 }
 
@@ -28,7 +35,8 @@ function round2(n: number): number {
 }
 
 export function computeMonthlyBillBreakdown(input: BillCalculationInput): BillCalculationResult {
-  const occupants = Math.max(1, input.activeOccupantsInRoom ?? 1);
+  const roomOccupants = Math.max(1, input.activeOccupantsInRoom ?? 1);
+  const renterOccupants = Math.max(1, input.renterOccupants ?? 1);
   const rentAmount = round2(Math.max(0, input.monthlyRent));
   const kwh = Math.max(0, input.electricityKwh);
   const elecRate = Math.max(0, input.electricityRate);
@@ -36,31 +44,41 @@ export function computeMonthlyBillBreakdown(input: BillCalculationInput): BillCa
     input.electricityAmountOverride !== undefined && input.electricityAmountOverride !== null
       ? input.electricityAmountOverride
       : kwh * elecRate;
-  const electricityAmount = round2(Math.max(0, rawElec) / occupants);
+  const electricityAmount = round2(Math.max(0, rawElec) / roomOccupants);
 
   let waterAmount = 0;
   if (input.waterMode === "fixed_per_renter") {
-    waterAmount = round2(Math.max(0, input.waterRate));
+    waterAmount = round2(Math.max(0, input.waterRate) * renterOccupants);
   } else if (input.waterMode === "fixed_per_room") {
-    waterAmount = round2(Math.max(0, input.waterRate) / occupants);
+    waterAmount = round2(Math.max(0, input.waterRate) / roomOccupants);
   } else if (input.waterMode === "metered") {
-    waterAmount = round2(Math.max(0, input.waterRate));
+    const rawWater =
+      input.waterAmountOverride !== undefined && input.waterAmountOverride !== null
+        ? input.waterAmountOverride
+        : input.waterRate;
+    waterAmount = round2(Math.max(0, rawWater) / roomOccupants);
   } else {
     waterAmount = 0;
   }
 
+  const internetAmount =
+    input.internetBillingType === "separate" ? round2(Math.max(0, input.internetFee ?? 0)) : 0;
+
   const previousBalance = round2(Math.max(0, input.previousBalance));
   const otherAmount = round2(input.otherAmount ?? 0);
-  const totalAmount = round2(rentAmount + electricityAmount + waterAmount + previousBalance + otherAmount);
+  const subtotalAmount = round2(rentAmount + electricityAmount + waterAmount + internetAmount + otherAmount);
+  const totalAmount = round2(subtotalAmount + previousBalance);
 
   return {
     rentAmount,
-    electricityKwh: round2(kwh / occupants),
+    electricityKwh: round2(kwh / roomOccupants),
     electricityRate: elecRate,
     electricityAmount,
     waterAmount,
+    internetAmount,
     previousBalance,
     otherAmount,
+    subtotalAmount,
     totalAmount,
   };
 }
@@ -125,4 +143,54 @@ export function formatBillStatusLabel(status: string, dueDate?: string | null): 
 
 export function isPaymentReversed(notes: string | null | undefined): boolean {
   return Boolean(notes && notes.includes("[REVERSED]"));
+}
+
+export type PaymentMethod = "cash" | "gcash" | "bank_transfer" | "other";
+
+export function computeCashPaymentDetails(params: {
+  remainingBalance: number;
+  amountReceived: number;
+  method: PaymentMethod;
+}): {
+  appliedAmount: number;
+  changeAmount: number;
+  remainingAfter: number;
+  nextStatus: "paid" | "partial";
+} {
+  const remaining = round2(Math.max(0, params.remainingBalance));
+  const received = round2(params.amountReceived);
+  if (!Number.isFinite(received) || received <= 0) {
+    throw new Error("Amount received must be greater than zero.");
+  }
+  if (remaining <= 0) {
+    throw new Error("This bill is already fully paid.");
+  }
+
+  if (params.method === "cash") {
+    if (received >= remaining) {
+      return {
+        appliedAmount: remaining,
+        changeAmount: round2(received - remaining),
+        remainingAfter: 0,
+        nextStatus: "paid",
+      };
+    }
+    return {
+      appliedAmount: received,
+      changeAmount: 0,
+      remainingAfter: round2(remaining - received),
+      nextStatus: "partial",
+    };
+  }
+
+  if (received > remaining) {
+    throw new Error("Amount received cannot exceed the remaining balance for non-cash payments.");
+  }
+  const remainingAfter = round2(remaining - received);
+  return {
+    appliedAmount: received,
+    changeAmount: 0,
+    remainingAfter,
+    nextStatus: remainingAfter <= 0 ? "paid" : "partial",
+  };
 }

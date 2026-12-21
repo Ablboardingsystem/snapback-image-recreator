@@ -3,6 +3,7 @@ import { Download, Printer } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { buildCode128SvgMarkup } from "@/lib/barcode";
 import { formatShortDate } from "@/lib/billing-dates";
 import { formatNumber, formatPeso } from "@/lib/format";
 
@@ -26,9 +27,14 @@ export interface PosReceiptData {
   waterLabel: string;
   waterRate: number;
   waterAmount: number;
+  otherAmount?: number;
   previousBalance: number;
   totalAmountDue: number;
+  previousPayments?: number;
+  remainingBeforePayment?: number;
   amountPaid: number;
+  amountReceived?: number;
+  changeAmount?: number;
   remainingBalance: number;
   paymentMethod: string;
   paymentStatus: string;
@@ -36,7 +42,13 @@ export interface PosReceiptData {
 }
 
 function buildPrintableHtml(d: PosReceiptData): string {
-  const txTime = new Date(d.issuedAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" });
+  const issued = new Date(d.issuedAt);
+  const txDate = issued.toLocaleDateString("en-PH", { timeZone: "Asia/Manila" });
+  const txTime = issued.toLocaleTimeString("en-PH", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
+  const barcodeSvg = buildCode128SvgMarkup(d.receiptNumber, 40);
+  const received = d.amountReceived ?? d.amountPaid;
+  const change = d.paymentMethod === "cash" ? (d.changeAmount ?? Math.max(0, received - (d.remainingBeforePayment ?? d.amountPaid))) : 0;
+
   return `<!doctype html>
 <html>
 <head>
@@ -47,12 +59,14 @@ function buildPrintableHtml(d: PosReceiptData): string {
     .sheet { max-width: 420px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 20px; }
     .center { text-align: center; }
     .muted { color: #64748b; font-size: 12px; }
-    .title { font-size: 18px; font-weight: 800; margin: 0 0 4px; }
+    .title { font-size: 16px; font-weight: 800; margin: 0 0 2px; }
+    .subtitle { font-size: 11px; font-weight: 700; letter-spacing: 0.05em; color: #356AE6; margin: 0 0 4px; }
     .divider { border-top: 1px dashed #cbd5e1; margin: 12px 0; }
-    .row { display: flex; justify-content: space-between; font-size: 13px; margin: 5px 0; gap: 8px; }
+    .row { display: flex; justify-content: space-between; font-size: 12px; margin: 4px 0; gap: 8px; }
     .bold { font-weight: 700; }
-    .total { font-size: 15px; font-weight: 800; }
+    .total { font-size: 14px; font-weight: 800; }
     .void { color: #dc2626; font-weight: 800; text-align: center; margin-bottom: 8px; }
+    .barcode { margin-top: 12px; text-align: center; }
     @media print { body { padding: 0; } .sheet { border: none; max-width: 100%; } }
   </style>
 </head>
@@ -60,6 +74,7 @@ function buildPrintableHtml(d: PosReceiptData): string {
   <div class="sheet">
     ${d.isVoid ? `<div class="void">*** VOIDED RECEIPT ***</div>` : ""}
     <div class="center">
+      <p class="subtitle">ABL BOARDING HOUSE MANAGEMENT SYSTEM</p>
       <p class="title">${d.boardingHouseName}</p>
       ${d.boardingHouseAddress ? `<p class="muted">${d.boardingHouseAddress}</p>` : ""}
       ${d.boardingHouseMobile ? `<p class="muted">${d.boardingHouseMobile}</p>` : ""}
@@ -67,23 +82,31 @@ function buildPrintableHtml(d: PosReceiptData): string {
     <div class="divider"></div>
     <div class="row"><span class="muted">Receipt No.</span><span class="bold">${d.receiptNumber}</span></div>
     <div class="row"><span class="muted">Invoice No.</span><span>${d.billNumber}</span></div>
-    <div class="row"><span class="muted">Transaction</span><span>${txTime}</span></div>
+    <div class="row"><span class="muted">Transaction Date</span><span>${txDate}</span></div>
+    <div class="row"><span class="muted">Transaction Time</span><span>${txTime}</span></div>
     <div class="row"><span class="muted">Renter</span><span class="bold">${d.renterName}</span></div>
-    <div class="row"><span class="muted">Contact</span><span>${d.renterMobile || "—"}</span></div>
     <div class="row"><span class="muted">Room</span><span>Room ${d.roomNumber}</span></div>
     <div class="row"><span class="muted">Billing Period</span><span>${formatShortDate(d.billingPeriod)}</span></div>
     <div class="divider"></div>
     <div class="row"><span>Monthly Rent</span><span>${formatPeso(d.rentAmount)}</span></div>
-    <div class="row"><span>Electricity (${formatNumber(d.electricityKwh)} kWh @ ${formatPeso(d.electricityRate)}/kWh)</span><span>${formatPeso(d.electricityAmount)}</span></div>
-    <div class="row"><span>Water (${d.waterLabel} @ ${formatPeso(d.waterRate)})</span><span>${formatPeso(d.waterAmount)}</span></div>
+    <div class="row"><span>Electricity (${formatNumber(d.electricityKwh)} kWh @ ${formatPeso(d.electricityRate)})</span><span>${formatPeso(d.electricityAmount)}</span></div>
+    <div class="row"><span>Water (${d.waterLabel})</span><span>${formatPeso(d.waterAmount)}</span></div>
+    ${(d.otherAmount ?? 0) !== 0 ? `<div class="row"><span>Internet / Other Charges</span><span>${formatPeso(d.otherAmount ?? 0)}</span></div>` : ""}
     <div class="row"><span>Previous Balance</span><span>${formatPeso(d.previousBalance)}</span></div>
     <div class="divider"></div>
-    <div class="row total"><span>Total Amount Due</span><span>${formatPeso(d.totalAmountDue)}</span></div>
-    <div class="row bold"><span>Amount Paid</span><span>${formatPeso(d.amountPaid)}</span></div>
-    <div class="row"><span>Remaining Balance</span><span>${formatPeso(d.remainingBalance)}</span></div>
-    <div class="row"><span class="muted">Method</span><span style="text-transform:uppercase">${d.paymentMethod.replace("_", " ")}</span></div>
-    ${d.referenceNumber ? `<div class="row"><span class="muted">Reference</span><span>${d.referenceNumber}</span></div>` : ""}
+    <div class="row total"><span>Total Bill Amount</span><span>${formatPeso(d.totalAmountDue)}</span></div>
+    ${d.previousPayments !== undefined ? `<div class="row"><span>Previous Payments</span><span>${formatPeso(d.previousPayments)}</span></div>` : ""}
+    ${d.remainingBeforePayment !== undefined ? `<div class="row"><span>Balance Before Payment</span><span>${formatPeso(d.remainingBeforePayment)}</span></div>` : ""}
+    <div class="row"><span class="muted">Payment Method</span><span style="text-transform:uppercase">${d.paymentMethod.replace("_", " ")}</span></div>
+    ${d.referenceNumber ? `<div class="row"><span class="muted">Reference No.</span><span>${d.referenceNumber}</span></div>` : ""}
+    <div class="row bold"><span>Amount Received</span><span>${formatPeso(received)}</span></div>
+    ${d.paymentMethod === "cash" ? `<div class="row"><span>Change</span><span>${formatPeso(change)}</span></div>` : ""}
+    <div class="row bold"><span>Remaining Balance After</span><span>${formatPeso(d.remainingBalance)}</span></div>
     <div class="row"><span class="muted">Payment Status</span><span class="bold">${d.paymentStatus}</span></div>
+    <div class="barcode">
+      ${barcodeSvg}
+      <p class="muted" style="font-family: monospace; margin-top: 4px;">${d.receiptNumber}</p>
+    </div>
     ${d.receiptFooter ? `<div class="divider"></div><p class="center muted">${d.receiptFooter}</p>` : ""}
   </div>
   <script>window.onload = function() { window.print(); };</script>
@@ -102,7 +125,7 @@ export function PosReceiptDialog({
 }) {
   function openPrintWindow() {
     if (!receipt) return;
-    const win = window.open("", "_blank", "width=520,height=760");
+    const win = window.open("", "_blank", "width=520,height=780");
     if (!win) {
       window.print();
       return;
@@ -111,6 +134,12 @@ export function PosReceiptDialog({
     win.document.write(buildPrintableHtml(receipt));
     win.document.close();
   }
+
+  const received = receipt ? (receipt.amountReceived ?? receipt.amountPaid) : 0;
+  const change =
+    receipt && receipt.paymentMethod === "cash"
+      ? (receipt.changeAmount ?? Math.max(0, received - (receipt.remainingBeforePayment ?? receipt.amountPaid)))
+      : 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -129,6 +158,9 @@ export function PosReceiptDialog({
           <div className="space-y-4">
             <div className="rounded-lg border border-border bg-card p-4 text-xs sm:text-sm">
               <div className="border-b border-dashed border-border pb-3 text-center">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-primary">
+                  ABL BOARDING HOUSE MANAGEMENT SYSTEM
+                </p>
                 <p className="text-base font-extrabold">{receipt.boardingHouseName}</p>
                 {receipt.boardingHouseAddress && (
                   <p className="text-xs text-muted-foreground">{receipt.boardingHouseAddress}</p>
@@ -148,16 +180,22 @@ export function PosReceiptDialog({
                   <span className="font-mono">{receipt.billNumber}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Transaction</span>
-                  <span>{new Date(receipt.issuedAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}</span>
+                  <span className="text-muted-foreground">Transaction Date</span>
+                  <span>{new Date(receipt.issuedAt).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" })}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Transaction Time</span>
+                  <span>
+                    {new Date(receipt.issuedAt).toLocaleTimeString("en-PH", {
+                      timeZone: "Asia/Manila",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Renter</span>
                   <span className="font-semibold">{receipt.renterName}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Contact</span>
-                  <span>{receipt.renterMobile || "—"}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Room</span>
@@ -171,7 +209,7 @@ export function PosReceiptDialog({
 
               <div className="space-y-1.5 border-b border-dashed border-border py-3">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Itemized Breakdown
+                  Itemized Charges
                 </p>
                 <div className="flex justify-between">
                   <span>Monthly Rent</span>
@@ -184,11 +222,15 @@ export function PosReceiptDialog({
                   <span>{formatPeso(receipt.electricityAmount)}</span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-muted-foreground">
-                    Water ({receipt.waterLabel} @ {formatPeso(receipt.waterRate)})
-                  </span>
+                  <span className="text-muted-foreground">Water ({receipt.waterLabel})</span>
                   <span>{formatPeso(receipt.waterAmount)}</span>
                 </div>
+                {(receipt.otherAmount ?? 0) !== 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Internet / Other</span>
+                    <span>{formatPeso(receipt.otherAmount ?? 0)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>Previous Balance</span>
                   <span>{formatPeso(receipt.previousBalance)}</span>
@@ -197,17 +239,21 @@ export function PosReceiptDialog({
 
               <div className="space-y-1.5 pt-3">
                 <div className="flex justify-between text-sm font-bold">
-                  <span>Total Amount Due</span>
+                  <span>Total Bill Amount</span>
                   <span>{formatPeso(receipt.totalAmountDue)}</span>
                 </div>
-                <div className="flex justify-between font-semibold text-emerald-600">
-                  <span>Amount Paid</span>
-                  <span>{formatPeso(receipt.amountPaid)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Remaining Balance</span>
-                  <span className="font-semibold">{formatPeso(receipt.remainingBalance)}</span>
-                </div>
+                {receipt.previousPayments !== undefined && (
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Previous Payments</span>
+                    <span>{formatPeso(receipt.previousPayments)}</span>
+                  </div>
+                )}
+                {receipt.remainingBeforePayment !== undefined && (
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Balance Before Payment</span>
+                    <span>{formatPeso(receipt.remainingBeforePayment)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Payment Method</span>
                   <span className="uppercase">{receipt.paymentMethod.replace("_", " ")}</span>
@@ -218,10 +264,32 @@ export function PosReceiptDialog({
                     <span className="font-mono">{receipt.referenceNumber}</span>
                   </div>
                 )}
+                <div className="flex justify-between font-semibold text-emerald-600">
+                  <span>Amount Received</span>
+                  <span>{formatPeso(received)}</span>
+                </div>
+                {receipt.paymentMethod === "cash" && (
+                  <div className="flex justify-between">
+                    <span>Change</span>
+                    <span className="font-semibold">{formatPeso(change)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span>Remaining Balance After</span>
+                  <span className="font-semibold">{formatPeso(receipt.remainingBalance)}</span>
+                </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Payment Status</span>
                   <span className="font-semibold">{receipt.paymentStatus}</span>
                 </div>
+              </div>
+
+              <div className="mt-4 border-t border-dashed border-border pt-3 text-center">
+                <div
+                  className="mx-auto max-w-[260px]"
+                  dangerouslySetInnerHTML={{ __html: buildCode128SvgMarkup(receipt.receiptNumber, 38) }}
+                />
+                <p className="mt-1 font-mono text-[11px] text-muted-foreground">{receipt.receiptNumber}</p>
               </div>
 
               {receipt.receiptFooter && (
@@ -236,7 +304,7 @@ export function PosReceiptDialog({
                 <Printer className="mr-1.5 size-4" /> Print Receipt
               </Button>
               <Button type="button" className="flex-1" onClick={openPrintWindow}>
-                <Download className="mr-1.5 size-4" /> Save PDF
+                <Download className="mr-1.5 size-4" /> Download PDF
               </Button>
             </div>
           </div>

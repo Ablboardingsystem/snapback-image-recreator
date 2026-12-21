@@ -30,10 +30,13 @@ export interface OwnerNotificationRequest {
     | "payment_received"
     | "partial_payment"
     | "overdue_billing"
+    | "outstanding_balance"
+    | "monthly_collection_summary"
     | "scheduled_billing_failed"
     | "test";
   renterId?: string | null;
   billingRecordId?: string | null;
+  invoiceNumber?: string;
   renterName?: string;
   roomNumber?: string;
   billingPeriod?: string;
@@ -44,6 +47,8 @@ export interface OwnerNotificationRequest {
   waterCharge?: number;
   previousBalance?: number;
   totalAmountDue?: number;
+  amountPaid?: number;
+  outstandingBalance?: number;
   customMessage?: string;
 }
 

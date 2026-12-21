@@ -1,48 +1,84 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Ban, Plus, Search, Sparkles } from "lucide-react";
+import { AlertTriangle, Ban, Check, ChevronsUpDown, FileText, Plus, Search, Sparkles } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
-import { formatShortDate, getNextDueDate } from "@/lib/billing-dates";
-import { computeMonthlyBillBreakdown, formatBillStatusLabel, type WaterBillingMode } from "@/lib/billing-engine";
-import { formatPeso } from "@/lib/format";
+import {
+  formatShortDate,
+  getBillingPeriodForDueDate,
+  getNextDueDate,
+  isRenterDueOnDate,
+} from "@/lib/billing-dates";
+import {
+  computeMonthlyBillBreakdown,
+  formatBillStatusLabel,
+  type BillCalculationResult,
+  type WaterBillingMode,
+} from "@/lib/billing-engine";
+import { formatNumber, formatPeso, manilaTodayIso } from "@/lib/format";
+import {
+  DEFAULT_RENTER_PREFS,
+  fetchAllRenterPrefs,
+  fetchAllRoomWaterPrefs,
+  fetchWaterMeterReadings,
+} from "@/lib/renter-prefs";
+import { WATER_MODES } from "@/lib/settings";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/billing")({
   head: () => ({ meta: [{ title: "Billing | ABL Boarding House" }] }),
   component: BillingPage,
 });
 
-function currentMonthIso() {
-  const now = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
-  return `${now.slice(0, 7)}-01`;
+interface PreparedBreakdown {
+  assignmentId: string;
+  renterId: string;
+  roomId: string;
+  renterName: string;
+  roomNumber: string;
+  moveInDate: string;
+  billingPeriodKey: string;
+  periodLabel: string;
+  dueDate: string;
+  occupants: number;
+  internetFee: number;
+  internetBillingType: "included" | "separate";
+  waterMode: WaterBillingMode;
+  waterModeLabel: string;
+  waterCalculationNote: string;
+  electricityPrev: number | null;
+  electricityCurr: number | null;
+  electricityMeterReadingId: string | null;
+  waterMeterReadingId: string | null;
+  warnings: string[];
+  duplicateExists: boolean;
+  breakdown: BillCalculationResult;
 }
 
 function BillingPage() {
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue">("all");
-
-  const [open, setOpen] = useState(false);
-  const [assignmentId, setAssignmentId] = useState("");
-  const [billingPeriod, setBillingPeriod] = useState(currentMonthIso);
-  const [dueDate, setDueDate] = useState("");
-  const [rentAmount, setRentAmount] = useState("0");
-  const [electricityAmount, setElectricityAmount] = useState("0");
-  const [waterAmount, setWaterAmount] = useState("0");
-  const [previousBalance, setPreviousBalance] = useState("0");
+  const [billingDate, setBillingDate] = useState(manilaTodayIso);
+  const [showAllActive, setShowAllActive] = useState(false);
+  const [comboOpen, setComboOpen] = useState(false);
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState("");
   const [otherAmount, setOtherAmount] = useState("0");
   const [notes, setNotes] = useState("");
+  const [prepared, setPrepared] = useState<PreparedBreakdown | null>(null);
+
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue">("all");
 
   const billsQuery = useQuery({
     queryKey: ["billing-records"],
@@ -53,7 +89,7 @@ function BillingPage() {
           "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, previous_balance, other_amount, total_amount, amount_paid, balance, status, renters(full_name), rooms(room_number)",
         )
         .order("created_at", { ascending: false })
-        .limit(100);
+        .limit(150);
       if (error) throw error;
       return data ?? [];
     },
@@ -64,8 +100,11 @@ function BillingPage() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("room_assignments")
-        .select("id, renter_id, room_id, start_date, monthly_rent, renters(full_name), rooms(room_number, electricity_meters(id))")
-        .eq("status", "active");
+        .select(
+          "id, renter_id, room_id, start_date, monthly_rent, renters!inner(id, full_name, status), rooms!inner(id, room_number, electricity_meters(id))",
+        )
+        .eq("status", "active")
+        .eq("renters.status", "active");
       if (error) throw error;
       return data ?? [];
     },
@@ -79,93 +118,391 @@ function BillingPage() {
     },
   });
 
-  async function buildCycleDataForAssignment(
+  const renterPrefsQuery = useQuery({ queryKey: ["renter-billing-prefs"], queryFn: fetchAllRenterPrefs });
+  const roomWaterPrefsQuery = useQuery({ queryKey: ["room-water-prefs"], queryFn: fetchAllRoomWaterPrefs });
+  const waterReadingsQuery = useQuery({ queryKey: ["water-meter-readings"], queryFn: fetchWaterMeterReadings });
+
+  const renterPrefsMap = renterPrefsQuery.data ?? {};
+  const roomWaterMap = roomWaterPrefsQuery.data ?? {};
+
+  const eligibleAssignments = useMemo(() => {
+    const list = assignmentsQuery.data ?? [];
+    if (showAllActive) return list;
+    return list.filter((a) => {
+      const prefs = renterPrefsMap[a.renter_id];
+      return isRenterDueOnDate(a.start_date, billingDate, prefs?.billingDueDay ?? null);
+    });
+  }, [assignmentsQuery.data, renterPrefsMap, billingDate, showAllActive]);
+
+  const selectedAssign = useMemo(
+    () => (assignmentsQuery.data ?? []).find((a) => a.id === selectedAssignmentId) ?? null,
+    [assignmentsQuery.data, selectedAssignmentId],
+  );
+
+  async function prepareForAssignment(
     assign: NonNullable<typeof assignmentsQuery.data>[number],
-    period: string,
-  ) {
+    targetDate: string,
+    extraOther = 0,
+  ): Promise<PreparedBreakdown> {
     const s = settingsQuery.data;
-    const roomMeters = (assign.rooms as { electricity_meters?: Array<{ id: string }> | { id: string } | null } | null)?.electricity_meters;
+    const renterPrefs = renterPrefsMap[assign.renter_id] ?? DEFAULT_RENTER_PREFS;
+    const roomWater = roomWaterMap[assign.room_id];
+    const warnings: string[] = [];
+
+    const dueIso =
+      isRenterDueOnDate(assign.start_date, targetDate, renterPrefs.billingDueDay)
+        ? targetDate
+        : getNextDueDate(assign.start_date, targetDate);
+
+    const periodInfo = getBillingPeriodForDueDate(dueIso);
+    const periodKey = periodInfo.billingPeriodKey;
+
+    // 1. Check existing non-void bill for this renter, room, and period
+    const { data: existingBill } = await supabase
+      .from("billing_records")
+      .select("id, bill_number")
+      .eq("renter_id", assign.renter_id)
+      .eq("room_id", assign.room_id)
+      .eq("billing_period", periodKey)
+      .neq("status", "void")
+      .maybeSingle();
+
+    if (existingBill) {
+      warnings.push(`A bill (${existingBill.bill_number}) already exists for this renter and billing period.`);
+    }
+
+    // 2. Electricity reading lookup (prevent double-billing same reading)
+    const roomMeters = (assign.rooms as { electricity_meters?: Array<{ id: string }> | { id: string } | null } | null)
+      ?.electricity_meters;
     const meterId = Array.isArray(roomMeters) ? roomMeters[0]?.id : roomMeters?.id;
 
-    let meterReading: { id: string; consumption_kwh: number | null; rate_per_kwh: number; amount: number } | null = null;
+    let meterReading: {
+      id: string;
+      previous_reading: number;
+      current_reading: number;
+      consumption_kwh: number | null;
+      rate_per_kwh: number;
+      amount: number;
+    } | null = null;
+
     if (meterId) {
-      const { data } = await supabase
+      const { data: readingRow } = await supabase
         .from("meter_readings")
-        .select("id, consumption_kwh, rate_per_kwh, amount")
+        .select("id, previous_reading, current_reading, consumption_kwh, rate_per_kwh, amount")
         .eq("meter_id", meterId)
-        .eq("billing_period", period)
+        .eq("billing_period", periodKey)
         .maybeSingle();
-      meterReading = data;
+
+      if (readingRow) {
+        const { data: usedItem } = await supabase
+          .from("billing_items")
+          .select("id, billing_records!inner(status, renter_id)")
+          .eq("meter_reading_id", readingRow.id)
+          .neq("billing_records.status", "void")
+          .limit(1);
+
+        const activeInRoom = (assignmentsQuery.data ?? []).filter((a) => a.room_id === assign.room_id).length || 1;
+        if (usedItem && usedItem.length > 0 && activeInRoom === 1) {
+          warnings.push("The electricity meter reading for this period has already been billed.");
+        } else {
+          meterReading = readingRow;
+        }
+      }
     }
+
+    if (!meterReading) {
+      warnings.push("No valid electricity meter reading found for this billing period (Electricity set to ₱0.00).");
+    }
+
+    // 3. Water mode & rate resolution (renter override -> room override -> global setting)
+    const effectiveWaterMode: WaterBillingMode =
+      renterPrefs.waterModeOverride ??
+      roomWater?.waterMode ??
+      ((s?.water_billing_mode ?? "fixed_per_renter") as WaterBillingMode);
+
+    const effectiveWaterRate =
+      renterPrefs.waterRateOverride ??
+      roomWater?.waterRate ??
+      Number(s?.water_rate ?? 0);
 
     const activeInRoom = (assignmentsQuery.data ?? []).filter((a) => a.room_id === assign.room_id).length || 1;
 
-    const { data: prevBills } = await supabase
-      .from("billing_records")
-      .select("balance")
-      .eq("renter_id", assign.renter_id)
-      .in("status", ["unpaid", "partial", "overdue"])
-      .neq("billing_period", period);
+    let waterAmountOverride: number | null = null;
+    let waterMeterReadingId: string | null = null;
+    let waterCalculationNote = "";
 
-    const prevBalanceSum = (prevBills ?? []).reduce((sum, b) => sum + Math.max(0, Number(b.balance ?? 0)), 0);
+    if (effectiveWaterMode === "fixed_per_renter") {
+      waterCalculationNote = `${renterPrefs.numberOfOccupants} occupant(s) × ${formatPeso(effectiveWaterRate)}/head`;
+    } else if (effectiveWaterMode === "fixed_per_room") {
+      waterCalculationNote =
+        activeInRoom > 1
+          ? `${formatPeso(effectiveWaterRate)} room fee ÷ ${activeInRoom} renters`
+          : `${formatPeso(effectiveWaterRate)} fixed room fee`;
+    } else if (effectiveWaterMode === "metered") {
+      const wm = (waterReadingsQuery.data ?? []).find(
+        (r) => r.roomId === assign.room_id && r.billingPeriod === periodKey,
+      );
+      if (wm) {
+        waterAmountOverride = wm.amount;
+        waterMeterReadingId = wm.id;
+        waterCalculationNote = `${formatNumber(wm.consumption)} m³ (${formatNumber(wm.previousReading)} → ${formatNumber(wm.currentReading)}) × ${formatPeso(wm.rate)}/m³`;
+      } else {
+        waterAmountOverride = 0;
+        waterCalculationNote = "Missing water meter reading";
+        warnings.push("No water meter reading found for this room and period (Water set to ₱0.00).");
+      }
+    } else {
+      waterCalculationNote = "Included in monthly room rent";
+    }
+
+    // 4. Previous outstanding balance + initial balance if no bills yet
+    const [{ data: prevBills }, { count: totalPriorBills }] = await Promise.all([
+      supabase
+        .from("billing_records")
+        .select("balance")
+        .eq("renter_id", assign.renter_id)
+        .in("status", ["unpaid", "partial", "overdue"])
+        .neq("billing_period", periodKey),
+      supabase
+        .from("billing_records")
+        .select("id", { count: "exact", head: true })
+        .eq("renter_id", assign.renter_id)
+        .neq("status", "void"),
+    ]);
+
+    const prevBalanceSum =
+      (prevBills ?? []).reduce((sum, b) => sum + Math.max(0, Number(b.balance ?? 0)), 0) +
+      ((totalPriorBills ?? 0) === 0 ? renterPrefs.initialBalance : 0);
 
     const breakdown = computeMonthlyBillBreakdown({
       monthlyRent: Number(assign.monthly_rent),
       electricityKwh: Number(meterReading?.consumption_kwh ?? 0),
       electricityRate: Number(meterReading?.rate_per_kwh ?? s?.electricity_rate ?? 0),
       electricityAmountOverride: meterReading ? Number(meterReading.amount) : 0,
-      waterMode: (s?.water_billing_mode ?? "fixed_per_renter") as WaterBillingMode,
-      waterRate: Number(s?.water_rate ?? 0),
+      waterMode: effectiveWaterMode,
+      waterRate: effectiveWaterRate,
+      waterAmountOverride,
+      renterOccupants: renterPrefs.numberOfOccupants,
       activeOccupantsInRoom: activeInRoom,
+      internetFee: renterPrefs.internetFee,
+      internetBillingType: renterPrefs.internetBillingType,
       previousBalance: prevBalanceSum,
+      otherAmount: extraOther,
     });
 
-    return { breakdown, meterReading };
+    const waterModeLabel = WATER_MODES.find((m) => m.value === effectiveWaterMode)?.label ?? effectiveWaterMode;
+    const renterObj = assign.renters as { full_name?: string } | null;
+    const roomObj = assign.rooms as { room_number?: string } | null;
+
+    return {
+      assignmentId: assign.id,
+      renterId: assign.renter_id,
+      roomId: assign.room_id,
+      renterName: renterObj?.full_name ?? "Renter",
+      roomNumber: roomObj?.room_number ?? "—",
+      moveInDate: assign.start_date,
+      billingPeriodKey: periodKey,
+      periodLabel: periodInfo.periodLabel,
+      dueDate: periodInfo.dueDate,
+      occupants: renterPrefs.numberOfOccupants,
+      internetFee: renterPrefs.internetFee,
+      internetBillingType: renterPrefs.internetBillingType,
+      waterMode: effectiveWaterMode,
+      waterModeLabel,
+      waterCalculationNote,
+      electricityPrev: meterReading ? Number(meterReading.previous_reading) : null,
+      electricityCurr: meterReading ? Number(meterReading.current_reading) : null,
+      electricityMeterReadingId: meterReading?.id ?? null,
+      waterMeterReadingId,
+      warnings,
+      duplicateExists: Boolean(existingBill),
+      breakdown,
+    };
   }
 
-  const autoGenerateMutation = useMutation({
-    mutationFn: async () => {
-      const period = currentMonthIso();
-      const active = assignmentsQuery.data ?? [];
-      if (active.length === 0) throw new Error("No active renter assignments found.");
+  async function handlePrepareBilling() {
+    if (!selectedAssign) {
+      toast.error("Select an active renter & room first.");
+      return;
+    }
+    const result = await prepareForAssignment(selectedAssign, billingDate, Number(otherAmount) || 0);
+    setPrepared(result);
+  }
 
+  const createBillMutation = useMutation({
+    mutationFn: async () => {
+      if (!prepared) throw new Error("Click PREPARE BILLING first.");
+      if (prepared.duplicateExists) {
+        throw new Error("A bill already exists for this renter and billing period.");
+      }
+
+      const b = prepared.breakdown;
+      const otherCombined = Number((b.internetAmount + b.otherAmount).toFixed(2));
+      const billNumber = `INV-${billingDate.replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+      const { data: inserted, error } = await supabase
+        .from("billing_records")
+        .insert({
+          bill_number: billNumber,
+          renter_id: prepared.renterId,
+          room_id: prepared.roomId,
+          assignment_id: prepared.assignmentId,
+          billing_period: prepared.billingPeriodKey,
+          due_date: prepared.dueDate,
+          rent_amount: b.rentAmount,
+          electricity_amount: b.electricityAmount,
+          water_amount: b.waterAmount,
+          previous_balance: b.previousBalance,
+          other_amount: otherCombined,
+          total_amount: b.totalAmount,
+          status: "unpaid",
+          notes: notes.trim() || `Billing period: ${prepared.periodLabel}`,
+        })
+        .select("id, bill_number")
+        .single();
+
+      if (error) {
+        if (error.code === "23505") {
+          throw new Error("Duplicate bill prevented: a bill already exists for this renter, room, and period.");
+        }
+        throw error;
+      }
+
+      const items: Array<{
+        billing_record_id: string;
+        item_type: string;
+        description: string;
+        quantity: number;
+        unit_price: number;
+        amount: number;
+        meter_reading_id?: string | null;
+      }> = [
+        {
+          billing_record_id: inserted.id,
+          item_type: "rent",
+          description: `Monthly Room Rent (Room ${prepared.roomNumber})`,
+          quantity: 1,
+          unit_price: b.rentAmount,
+          amount: b.rentAmount,
+        },
+        {
+          billing_record_id: inserted.id,
+          item_type: "electricity",
+          description:
+            prepared.electricityPrev !== null && prepared.electricityCurr !== null
+              ? `Electricity (${formatNumber(prepared.electricityPrev)} → ${formatNumber(prepared.electricityCurr)} = ${formatNumber(b.electricityKwh)} kWh)`
+              : `Electricity (${formatNumber(b.electricityKwh)} kWh)`,
+          quantity: b.electricityKwh,
+          unit_price: b.electricityRate,
+          amount: b.electricityAmount,
+          meter_reading_id: prepared.electricityMeterReadingId,
+        },
+        {
+          billing_record_id: inserted.id,
+          item_type: "water",
+          description: `Water (${prepared.waterModeLabel}: ${prepared.waterCalculationNote})`,
+          quantity: 1,
+          unit_price: b.waterAmount,
+          amount: b.waterAmount,
+        },
+      ];
+
+      if (b.internetAmount > 0) {
+        items.push({
+          billing_record_id: inserted.id,
+          item_type: "other",
+          description: "Monthly Internet Fee (Separate Charge)",
+          quantity: 1,
+          unit_price: b.internetAmount,
+          amount: b.internetAmount,
+        });
+      }
+      if (b.otherAmount !== 0) {
+        items.push({
+          billing_record_id: inserted.id,
+          item_type: "other",
+          description: "Other Authorized Charges",
+          quantity: 1,
+          unit_price: b.otherAmount,
+          amount: b.otherAmount,
+        });
+      }
+      if (b.previousBalance > 0) {
+        items.push({
+          billing_record_id: inserted.id,
+          item_type: "previous_balance",
+          description: "Previous Outstanding Balance",
+          quantity: 1,
+          unit_price: b.previousBalance,
+          amount: b.previousBalance,
+        });
+      }
+
+      const { error: itemsErr } = await supabase.from("billing_items").insert(items);
+      if (itemsErr) throw itemsErr;
+
+      await supabase.from("audit_logs").insert({
+        action: "create_bill",
+        entity_type: "billing_records",
+        entity_id: inserted.id,
+        new_data: {
+          bill_number: inserted.bill_number,
+          period_label: prepared.periodLabel,
+          water_mode: prepared.waterMode,
+          water_meter_reading_id: prepared.waterMeterReadingId,
+          internet_amount: b.internetAmount,
+          total_amount: b.totalAmount,
+        },
+      });
+
+      return inserted;
+    },
+    onSuccess: (inserted) => {
+      toast.success(`Bill ${inserted.bill_number} created and ready in Payment Collection`);
+      setPrepared(null);
+      setSelectedAssignmentId("");
+      setOtherAmount("0");
+      setNotes("");
+      void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const batchDueMutation = useMutation({
+    mutationFn: async () => {
+      if (eligibleAssignments.length === 0) {
+        throw new Error(`No renters are due on ${formatShortDate(billingDate)}.`);
+      }
       let created = 0;
       let skipped = 0;
-      for (const assign of active) {
-        const { data: existing } = await supabase
-          .from("billing_records")
-          .select("id")
-          .eq("renter_id", assign.renter_id)
-          .eq("room_id", assign.room_id)
-          .eq("billing_period", period)
-          .maybeSingle();
-
-        if (existing) {
+      for (const assign of eligibleAssignments) {
+        const prep = await prepareForAssignment(assign, billingDate, 0);
+        if (prep.duplicateExists) {
           skipped++;
           continue;
         }
-
-        const { breakdown, meterReading } = await buildCycleDataForAssignment(assign, period);
-        const billNumber = `INV-${period.replace(/-/g, "").slice(0, 6)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-        const computedDue = getNextDueDate(assign.start_date);
-
+        const b = prep.breakdown;
+        const billNumber = `INV-${billingDate.replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
         const { data: inserted, error } = await supabase
           .from("billing_records")
           .insert({
             bill_number: billNumber,
-            renter_id: assign.renter_id,
-            room_id: assign.room_id,
-            assignment_id: assign.id,
-            billing_period: period,
-            due_date: computedDue,
-            rent_amount: breakdown.rentAmount,
-            electricity_amount: breakdown.electricityAmount,
-            water_amount: breakdown.waterAmount,
-            previous_balance: breakdown.previousBalance,
-            other_amount: 0,
-            total_amount: breakdown.totalAmount,
+            renter_id: prep.renterId,
+            room_id: prep.roomId,
+            assignment_id: prep.assignmentId,
+            billing_period: prep.billingPeriodKey,
+            due_date: prep.dueDate,
+            rent_amount: b.rentAmount,
+            electricity_amount: b.electricityAmount,
+            water_amount: b.waterAmount,
+            previous_balance: b.previousBalance,
+            other_amount: b.internetAmount,
+            total_amount: b.totalAmount,
             status: "unpaid",
-            notes: "Auto-generated cycle bill",
+            notes: `Due-date batch bill (${prep.periodLabel})`,
           })
           .select("id")
           .single();
@@ -182,37 +519,48 @@ function BillingPage() {
           {
             billing_record_id: inserted.id,
             item_type: "rent",
-            description: "Monthly Room Rent",
+            description: `Monthly Room Rent (Room ${prep.roomNumber})`,
             quantity: 1,
-            unit_price: breakdown.rentAmount,
-            amount: breakdown.rentAmount,
+            unit_price: b.rentAmount,
+            amount: b.rentAmount,
           },
           {
             billing_record_id: inserted.id,
             item_type: "electricity",
-            description: `Electricity (${breakdown.electricityKwh} kWh)`,
-            quantity: breakdown.electricityKwh,
-            unit_price: breakdown.electricityRate,
-            amount: breakdown.electricityAmount,
-            meter_reading_id: meterReading?.id ?? null,
+            description: `Electricity (${formatNumber(b.electricityKwh)} kWh)`,
+            quantity: b.electricityKwh,
+            unit_price: b.electricityRate,
+            amount: b.electricityAmount,
+            meter_reading_id: prep.electricityMeterReadingId,
           },
           {
             billing_record_id: inserted.id,
             item_type: "water",
-            description: "Water Charge",
+            description: `Water (${prep.waterModeLabel}: ${prep.waterCalculationNote})`,
             quantity: 1,
-            unit_price: breakdown.waterAmount,
-            amount: breakdown.waterAmount,
+            unit_price: b.waterAmount,
+            amount: b.waterAmount,
           },
         ];
-        if (breakdown.previousBalance > 0) {
+        if (b.internetAmount > 0) {
+          items.push({
+            billing_record_id: inserted.id,
+            item_type: "other",
+            description: "Monthly Internet Fee (Separate Charge)",
+            quantity: 1,
+            unit_price: b.internetAmount,
+            amount: b.internetAmount,
+            meter_reading_id: null,
+          });
+        }
+        if (b.previousBalance > 0) {
           items.push({
             billing_record_id: inserted.id,
             item_type: "previous_balance",
-            description: "Previous Unpaid Balance",
+            description: "Previous Outstanding Balance",
             quantity: 1,
-            unit_price: breakdown.previousBalance,
-            amount: breakdown.previousBalance,
+            unit_price: b.previousBalance,
+            amount: b.previousBalance,
             meter_reading_id: null,
           });
         }
@@ -222,55 +570,9 @@ function BillingPage() {
       return { created, skipped };
     },
     onSuccess: ({ created, skipped }) => {
-      toast.success(`Generated ${created} bill(s)${skipped > 0 ? `, ${skipped} already existed` : ""}`);
+      toast.success(`Generated ${created} due bill(s)${skipped > 0 ? `, ${skipped} already existed` : ""}`);
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
-      void queryClient.invalidateQueries({ queryKey: ["open-bills-for-payment"] });
-      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
-      void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const createBillMutation = useMutation({
-    mutationFn: async () => {
-      const assign = (assignmentsQuery.data ?? []).find((a) => a.id === assignmentId);
-      if (!assign) throw new Error("Select an active renter assignment.");
-      const rent = Number(rentAmount);
-      const elec = Number(electricityAmount);
-      const water = Number(waterAmount);
-      const prev = Number(previousBalance);
-      const other = Number(otherAmount);
-      const total = Number((rent + elec + water + prev + other).toFixed(2));
-      const billNumber = `INV-${billingPeriod.replace(/-/g, "").slice(0, 6)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-
-      const { error } = await supabase.from("billing_records").insert({
-        bill_number: billNumber,
-        renter_id: assign.renter_id,
-        room_id: assign.room_id,
-        assignment_id: assign.id,
-        billing_period: billingPeriod,
-        due_date: dueDate || null,
-        rent_amount: rent,
-        electricity_amount: elec,
-        water_amount: water,
-        previous_balance: prev,
-        other_amount: other,
-        total_amount: total,
-        status: "unpaid",
-        notes,
-      });
-      if (error) {
-        if (error.code === "23505") {
-          throw new Error("A bill already exists for this renter, room, and billing period.");
-        }
-        throw error;
-      }
-    },
-    onSuccess: () => {
-      toast.success("Bill generated");
-      setOpen(false);
-      void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
-      void queryClient.invalidateQueries({ queryKey: ["open-bills-for-payment"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
     },
@@ -289,31 +591,6 @@ function BillingPage() {
     },
     onError: (err: Error) => toast.error(err.message),
   });
-
-  function openGenerate() {
-    setAssignmentId("");
-    setBillingPeriod(currentMonthIso());
-    setDueDate("");
-    setRentAmount("0");
-    setElectricityAmount("0");
-    setWaterAmount("0");
-    setPreviousBalance("0");
-    setOtherAmount("0");
-    setNotes("");
-    setOpen(true);
-  }
-
-  async function handleSelectAssignment(id: string) {
-    setAssignmentId(id);
-    const assign = (assignmentsQuery.data ?? []).find((a) => a.id === id);
-    if (!assign) return;
-    setDueDate(getNextDueDate(assign.start_date));
-    const { breakdown } = await buildCycleDataForAssignment(assign, billingPeriod);
-    setRentAmount(String(breakdown.rentAmount));
-    setElectricityAmount(String(breakdown.electricityAmount));
-    setWaterAmount(String(breakdown.waterAmount));
-    setPreviousBalance(String(breakdown.previousBalance));
-  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -334,34 +611,277 @@ function BillingPage() {
     });
   }, [billsQuery.data, search, statusFilter]);
 
-  function handleSubmit(e: FormEvent) {
+  function handleCreateSubmit(e: FormEvent) {
     e.preventDefault();
     createBillMutation.mutate();
   }
 
   return (
     <div className="space-y-6">
+      {/* Billing Preparation Workspace */}
       <Card>
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <CardTitle>Billing Management</CardTitle>
-            <CardDescription>Auto-generate monthly anniversary bills with actual meter readings and balance carry-forward.</CardDescription>
+            <CardTitle className="flex items-center gap-2">
+              <FileText className="size-5 text-primary" /> Prepare Monthly Rental Bill
+            </CardTitle>
+            <CardDescription>
+              Select an active renter due for the chosen billing date, review actual utility readings, and create the invoice.
+            </CardDescription>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => autoGenerateMutation.mutate()} disabled={autoGenerateMutation.isPending}>
-              <Sparkles className="mr-1.5 size-4" />
-              {autoGenerateMutation.isPending ? "Generating..." : "Auto-Generate Cycle Bills"}
-            </Button>
-            <Button onClick={openGenerate}>
-              <Plus className="mr-1.5 size-4" /> New Bill
-            </Button>
+          <Button
+            variant="outline"
+            onClick={() => batchDueMutation.mutate()}
+            disabled={batchDueMutation.isPending || eligibleAssignments.length === 0}
+          >
+            <Sparkles className="mr-1.5 size-4" />
+            {batchDueMutation.isPending
+              ? "Generating..."
+              : `Auto-Generate Due Bills (${eligibleAssignments.length})`}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="grid gap-4 md:grid-cols-12">
+            <div className="space-y-1.5 md:col-span-3">
+              <Label htmlFor="b-date">Billing Date (Asia/Manila)</Label>
+              <Input
+                id="b-date"
+                type="date"
+                value={billingDate}
+                onChange={(e) => {
+                  setBillingDate(e.target.value);
+                  setSelectedAssignmentId("");
+                  setPrepared(null);
+                }}
+              />
+              <label className="flex items-center gap-2 pt-1 text-xs text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showAllActive}
+                  onChange={(e) => {
+                    setShowAllActive(e.target.checked);
+                    setSelectedAssignmentId("");
+                    setPrepared(null);
+                  }}
+                />
+                Show all active renters (override due-date filter)
+              </label>
+            </div>
+
+            <div className="space-y-1.5 md:col-span-5">
+              <Label>Select Active Renter & Room</Label>
+              <Popover open={comboOpen} onOpenChange={setComboOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={comboOpen}
+                    className="w-full justify-between font-normal"
+                  >
+                    {selectedAssign ? (
+                      <span className="truncate">
+                        {(selectedAssign.renters as { full_name?: string } | null)?.full_name} — Room{" "}
+                        {(selectedAssign.rooms as { room_number?: string } | null)?.room_number} (
+                        {formatPeso(Number(selectedAssign.monthly_rent))})
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">
+                        {eligibleAssignments.length === 0
+                          ? `No renters due on ${formatShortDate(billingDate)}`
+                          : "Select Active Renter & Room..."}
+                      </span>
+                    )}
+                    <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-[420px] p-0" align="start">
+                  <Command>
+                    <CommandInput placeholder="Search renter name or room..." />
+                    <CommandList>
+                      <CommandEmpty>No eligible active renters found for this date.</CommandEmpty>
+                      <CommandGroup>
+                        {eligibleAssignments.map((a) => {
+                          const rName = (a.renters as { full_name?: string } | null)?.full_name ?? "Renter";
+                          const rmNum = (a.rooms as { room_number?: string } | null)?.room_number ?? "—";
+                          const p = renterPrefsMap[a.renter_id];
+                          const nextDue = isRenterDueOnDate(a.start_date, billingDate, p?.billingDueDay ?? null)
+                            ? billingDate
+                            : getNextDueDate(a.start_date, billingDate);
+                          return (
+                            <CommandItem
+                              key={a.id}
+                              value={`${rName} Room ${rmNum}`}
+                              onSelect={() => {
+                                setSelectedAssignmentId(a.id);
+                                setPrepared(null);
+                                setComboOpen(false);
+                              }}
+                            >
+                              <Check
+                                className={cn(
+                                  "mr-2 size-4",
+                                  selectedAssignmentId === a.id ? "opacity-100" : "opacity-0",
+                                )}
+                              />
+                              <div className="flex flex-1 flex-col text-xs">
+                                <div className="flex items-center justify-between font-semibold">
+                                  <span>
+                                    {rName} · Room {rmNum}
+                                  </span>
+                                  <span>{formatPeso(Number(a.monthly_rent))}</span>
+                                </div>
+                                <div className="text-muted-foreground">
+                                  Move-in: {formatShortDate(a.start_date)} · Due: {formatShortDate(nextDue)} · Active
+                                </div>
+                              </div>
+                            </CommandItem>
+                          );
+                        })}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+            </div>
+
+            <div className="space-y-1.5 md:col-span-2">
+              <Label htmlFor="b-other">Other Charges (₱)</Label>
+              <Input
+                id="b-other"
+                type="number"
+                step="0.01"
+                value={otherAmount}
+                onChange={(e) => setOtherAmount(e.target.value)}
+              />
+            </div>
+
+            <div className="flex items-end md:col-span-2">
+              <Button
+                type="button"
+                className="w-full"
+                onClick={handlePrepareBilling}
+                disabled={!selectedAssign}
+              >
+                <Plus className="mr-1.5 size-4" /> PREPARE BILLING
+              </Button>
+            </div>
           </div>
+
+          {/* Prepared Bill Breakdown Preview */}
+          {prepared && (
+            <form onSubmit={handleCreateSubmit} className="rounded-xl border-2 border-primary/30 bg-card p-5 space-y-4">
+              {prepared.warnings.length > 0 && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                  {prepared.warnings.map((w, i) => (
+                    <p key={i} className="flex items-center gap-2 font-medium">
+                      <AlertTriangle className="size-4 shrink-0" /> {w}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                    ABL BOARDING HOUSE — MONTHLY RENTAL BILL
+                  </p>
+                  <h3 className="text-lg font-bold">
+                    {prepared.renterName} · Room {prepared.roomNumber}
+                  </h3>
+                </div>
+                <div className="text-xs sm:text-right">
+                  <p>
+                    <span className="text-muted-foreground">Billing Period:</span>{" "}
+                    <strong>{prepared.periodLabel}</strong>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">Due Date:</span>{" "}
+                    <strong>{formatShortDate(prepared.dueDate)}</strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span>Monthly Room Rent</span>
+                  <span className="font-medium">{formatPeso(prepared.breakdown.rentAmount)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">
+                    Electricity ({formatNumber(prepared.breakdown.electricityKwh)} kWh @{" "}
+                    {formatPeso(prepared.breakdown.electricityRate)}/kWh)
+                  </span>
+                  <span className="font-medium">{formatPeso(prepared.breakdown.electricityAmount)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">
+                    Water ({prepared.waterModeLabel}: {prepared.waterCalculationNote})
+                  </span>
+                  <span className="font-medium">{formatPeso(prepared.breakdown.waterAmount)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">
+                    Internet Fee ({prepared.internetBillingType === "separate" ? "Separate Charge" : "Included in Rent"})
+                  </span>
+                  <span className="font-medium">{formatPeso(prepared.breakdown.internetAmount)}</span>
+                </div>
+                {prepared.breakdown.otherAmount !== 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Other Authorized Charges</span>
+                    <span className="font-medium">{formatPeso(prepared.breakdown.otherAmount)}</span>
+                  </div>
+                )}
+
+                <div className="border-t border-border pt-2 flex justify-between font-semibold">
+                  <span>Subtotal (Current Cycle)</span>
+                  <span>{formatPeso(prepared.breakdown.subtotalAmount)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Previous Outstanding Balance</span>
+                  <span className="font-medium">{formatPeso(prepared.breakdown.previousBalance)}</span>
+                </div>
+                <div className="border-t border-border pt-2 flex justify-between text-base font-extrabold text-primary">
+                  <span>Total Amount Due</span>
+                  <span>{formatPeso(prepared.breakdown.totalAmount)}</span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="b-notes">Billing Notes (optional)</Label>
+                <Textarea id="b-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setPrepared(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={createBillMutation.isPending || prepared.duplicateExists}
+                >
+                  {createBillMutation.isPending ? "Creating Bill..." : "CREATE BILL"}
+                </Button>
+              </div>
+            </form>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Generated Bills List */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Generated Invoices</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative min-w-56 flex-1 sm:max-w-xs">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search invoice, renter, room..." className="pl-9" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search invoice, renter, room..."
+                className="pl-9"
+              />
             </div>
             <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}>
               <SelectTrigger className="w-44">
@@ -386,22 +906,18 @@ function BillingPage() {
                   <TableHead>Room</TableHead>
                   <TableHead>Period</TableHead>
                   <TableHead>Due Date</TableHead>
-                  <TableHead>Rent</TableHead>
-                  <TableHead>Electricity</TableHead>
-                  <TableHead>Water</TableHead>
-                  <TableHead>Prev Bal</TableHead>
                   <TableHead>Total Due</TableHead>
                   <TableHead>Paid</TableHead>
-                  <TableHead>Remaining</TableHead>
+                  <TableHead>Balance</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={14} className="py-8 text-center text-muted-foreground">
-                      No billing records match your filter.
+                    <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                      No billing records found.
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -410,17 +926,15 @@ function BillingPage() {
                     return (
                       <TableRow key={b.id}>
                         <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
-                        <TableCell className="font-medium">{(b.renters as { full_name?: string } | null)?.full_name ?? "—"}</TableCell>
+                        <TableCell className="font-medium">
+                          {(b.renters as { full_name?: string } | null)?.full_name ?? "—"}
+                        </TableCell>
                         <TableCell>Room {(b.rooms as { room_number?: string } | null)?.room_number ?? "—"}</TableCell>
                         <TableCell>{formatShortDate(b.billing_period)}</TableCell>
                         <TableCell>{b.due_date ? formatShortDate(b.due_date) : "—"}</TableCell>
-                        <TableCell>{formatPeso(Number(b.rent_amount))}</TableCell>
-                        <TableCell>{formatPeso(Number(b.electricity_amount))}</TableCell>
-                        <TableCell>{formatPeso(Number(b.water_amount))}</TableCell>
-                        <TableCell>{formatPeso(Number(b.previous_balance))}</TableCell>
                         <TableCell className="font-semibold">{formatPeso(Number(b.total_amount))}</TableCell>
-                        <TableCell className="text-emerald-600">{formatPeso(Number(b.amount_paid))}</TableCell>
-                        <TableCell className="font-bold">{formatPeso(Number(b.balance ?? 0))}</TableCell>
+                        <TableCell>{formatPeso(Number(b.amount_paid))}</TableCell>
+                        <TableCell className="font-semibold">{formatPeso(Number(b.balance ?? 0))}</TableCell>
                         <TableCell>
                           <Badge
                             variant={
@@ -428,17 +942,20 @@ function BillingPage() {
                                 ? "default"
                                 : st.tone === "overdue"
                                   ? "destructive"
-                                  : st.tone === "void"
-                                    ? "secondary"
-                                    : "outline"
+                                  : "secondary"
                             }
                           >
                             {st.label}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          {b.status !== "void" && b.status !== "paid" && (
-                            <Button size="icon" variant="ghost" onClick={() => voidMutation.mutate(b.id)} title="Void bill">
+                          {b.status !== "void" && Number(b.amount_paid) === 0 && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => voidMutation.mutate(b.id)}
+                              title="Void bill"
+                            >
                               <Ban className="size-4 text-destructive" />
                             </Button>
                           )}
@@ -452,75 +969,6 @@ function BillingPage() {
           </div>
         </CardContent>
       </Card>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Generate Monthly Bill</DialogTitle>
-            <DialogDescription>Automatically loads rent, meter reading, water charge, and previous unpaid balance.</DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label>Active Renter & Room *</Label>
-              <Select value={assignmentId} onValueChange={(id) => void handleSelectAssignment(id)}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select active renter" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(assignmentsQuery.data ?? []).map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {(a.renters as { full_name?: string } | null)?.full_name ?? "Renter"} — Room{" "}
-                      {(a.rooms as { room_number?: string } | null)?.room_number ?? "—"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="b-period">Billing Period</Label>
-                <Input id="b-period" type="date" value={billingPeriod} onChange={(e) => setBillingPeriod(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="b-due">Due Date</Label>
-                <Input id="b-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="b-rent">Rent (₱)</Label>
-                <Input id="b-rent" type="number" step="0.01" min="0" value={rentAmount} onChange={(e) => setRentAmount(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="b-elec">Electricity (₱)</Label>
-                <Input id="b-elec" type="number" step="0.01" min="0" value={electricityAmount} onChange={(e) => setElectricityAmount(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="b-water">Water (₱)</Label>
-                <Input id="b-water" type="number" step="0.01" min="0" value={waterAmount} onChange={(e) => setWaterAmount(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="b-prev">Previous Balance (₱)</Label>
-                <Input id="b-prev" type="number" step="0.01" min="0" value={previousBalance} onChange={(e) => setPreviousBalance(e.target.value)} />
-              </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="b-other">Other Charges (₱)</Label>
-                <Input id="b-other" type="number" step="0.01" value={otherAmount} onChange={(e) => setOtherAmount(e.target.value)} />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="b-notes">Notes</Label>
-              <Textarea id="b-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={createBillMutation.isPending}>
-                {createBillMutation.isPending ? "Generating..." : "Create Bill"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

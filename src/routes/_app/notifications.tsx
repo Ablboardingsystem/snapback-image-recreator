@@ -155,6 +155,53 @@ function NotificationsPage() {
     },
   });
 
+  const sendOutstandingEmailsMutation = useMutation({
+    mutationFn: async () => {
+      const { data: openBills, error } = await supabase
+        .from("billing_records")
+        .select(
+          "id, bill_number, renter_id, billing_period, due_date, total_amount, amount_paid, balance, status, renters(full_name), rooms(room_number)",
+        )
+        .in("status", ["unpaid", "partial", "overdue"]);
+      if (error) throw error;
+      const eligible = (openBills ?? []).filter((b) => {
+        const bal = Math.max(0, Number(b.balance ?? Number(b.total_amount) - Number(b.amount_paid)));
+        return b.status !== "paid" && bal > 0;
+      });
+      if (eligible.length === 0) throw new Error("No unpaid or overdue bills to remind.");
+
+      let sent = 0;
+      for (const b of eligible) {
+        const bal = Math.max(0, Number(b.balance ?? Number(b.total_amount) - Number(b.amount_paid)));
+        const res = await invokeOwnerNotification({
+          channel: "email",
+          notificationType: b.status === "overdue" ? "overdue_billing" : "outstanding_balance",
+          renterId: b.renter_id,
+          billingRecordId: b.id,
+          invoiceNumber: b.bill_number,
+          renterName: (b.renters as { full_name?: string } | null)?.full_name ?? "Renter",
+          roomNumber: (b.rooms as { room_number?: string } | null)?.room_number ?? "—",
+          billingPeriod: b.billing_period,
+          ...(b.due_date ? { dueDate: b.due_date } : {}),
+          totalAmountDue: Number(b.total_amount),
+          amountPaid: Number(b.amount_paid),
+          outstandingBalance: bal,
+          customMessage: `Collection reminder for Invoice ${b.bill_number}.`,
+        });
+        if (res.ok) sent++;
+      }
+      return sent;
+    },
+    onSuccess: (sent) => {
+      toast.success(`Processed ${sent} email collection reminder(s)`);
+      void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
+    },
+    onError: (err: Error) => {
+      toast.error(err.message);
+      void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
+    },
+  });
+
   const markAllReadMutation = useMutation({
     mutationFn: async () => {
       const { error } = await supabase.from("notification_logs").update({ is_read: true }).eq("is_read", false);
@@ -269,6 +316,16 @@ function NotificationsPage() {
                   onClick={() => testChannelMutation.mutate("sms")}
                 >
                   <Send className="mr-1.5 size-4" /> Test SMS
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={sendOutstandingEmailsMutation.isPending}
+                  onClick={() => sendOutstandingEmailsMutation.mutate()}
+                >
+                  <Mail className="mr-1.5 size-4" />
+                  {sendOutstandingEmailsMutation.isPending ? "Sending..." : "Send Outstanding Email Alerts"}
                 </Button>
               </div>
               <Button type="submit" disabled={savePrefsMutation.isPending}>

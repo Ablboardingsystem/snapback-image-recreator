@@ -3,6 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import {
   Activity,
   AlertCircle,
+  BellRing,
   CalendarClock,
   CreditCard,
   DoorClosed,
@@ -16,6 +17,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -31,6 +33,10 @@ import {
   YAxis,
 } from "recharts";
 
+import {
+  OutstandingAlertModal,
+  type OutstandingBillSummaryRow,
+} from "@/components/app/outstanding-alert-modal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -121,6 +127,30 @@ function DashboardPage() {
     },
   });
 
+  const ownerProfileQuery = useQuery({
+    queryKey: ["dashboard-owner-profile"],
+    queryFn: async () => {
+      const { data: session } = await supabase.auth.getSession();
+      if (!session.session?.user.id) return null;
+      const { data } = await supabase
+        .from("profiles")
+        .select("full_name")
+        .eq("id", session.session.user.id)
+        .maybeSingle();
+      return data;
+    },
+  });
+
+  const [alertOpen, setAlertOpen] = useState(false);
+
+  useEffect(() => {
+    if (!dashQuery.isSuccess || !billsQuery.isSuccess) return;
+    if (typeof window === "undefined") return;
+    if (sessionStorage.getItem("abl_login_alert_shown") === "1") return;
+    sessionStorage.setItem("abl_login_alert_shown", "1");
+    setAlertOpen(true);
+  }, [dashQuery.isSuccess, billsQuery.isSuccess]);
+
   const d = dashQuery.data;
   const totalRooms = d?.total_rooms ?? 0;
   const occupiedRooms = d?.occupied_rooms ?? 0;
@@ -186,6 +216,14 @@ function DashboardPage() {
 
   return (
     <div className="space-y-6">
+      <OutstandingAlertModal
+        open={alertOpen}
+        onOpenChange={setAlertOpen}
+        ownerName={ownerProfileQuery.data?.full_name ?? "Owner"}
+        bills={bills as unknown as OutstandingBillSummaryRow[]}
+        monthlyCollected={monthlyRevenue}
+      />
+
       {/* Quick Actions */}
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
@@ -194,6 +232,9 @@ function DashboardPage() {
             <p className="text-xs text-muted-foreground">Jump directly into daily boarding house operations.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => setAlertOpen(true)}>
+              <BellRing className="mr-1.5 size-4 text-primary" /> Collection Update
+            </Button>
             <Button asChild size="sm">
               <Link to="/rooms">
                 <Plus className="mr-1.5 size-4" /> Add Room

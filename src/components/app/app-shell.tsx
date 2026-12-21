@@ -156,6 +156,7 @@ export function AppShell({ userId, children }: { userId: string; children: React
   }, [location.pathname]);
 
   async function handleSignOut() {
+    sessionStorage.removeItem("abl_login_alert_shown");
     await supabase.auth.signOut();
     queryClient.clear();
     void navigate({ to: "/auth", replace: true });

@@ -68,3 +68,75 @@ export function formatShortDate(isoDate: string): string {
     timeZone: "UTC",
   }).format(new Date(`${isoDate}T00:00:00Z`));
 }
+
+export function getBillingDueDay(moveInIsoDate: string): number | null {
+  if (!isValidIsoDate(moveInIsoDate)) return null;
+  return Number(moveInIsoDate.split("-")[2]);
+}
+
+/**
+ * Checks whether a renter's recurring monthly billing anniversary falls on `targetIsoDate`.
+ * Supports custom due day override and month-end clamping (e.g., Jan 29/30/31 -> Feb 28/29).
+ * The first recurring bill becomes due 1 month after move-in (never on move-in day itself).
+ */
+export function isRenterDueOnDate(
+  moveInIsoDate: string,
+  targetIsoDate: string,
+  customDueDay?: number | null,
+): boolean {
+  if (!isValidIsoDate(moveInIsoDate) || !isValidIsoDate(targetIsoDate)) return false;
+  if (targetIsoDate <= moveInIsoDate) return false;
+
+  const anchorDay =
+    customDueDay && customDueDay >= 1 && customDueDay <= 31
+      ? customDueDay
+      : Number(moveInIsoDate.split("-")[2]);
+
+  const [tYear = 0, tMonth = 1, tDay = 1] = targetIsoDate.split("-").map(Number);
+  const clampedTargetDay = Math.min(anchorDay, daysInMonth(tYear, tMonth));
+  if (tDay !== clampedTargetDay) return false;
+
+  // Ensure at least one billing cycle has elapsed since move-in when using move-in anchor
+  if (!customDueDay) {
+    const firstDue = addMonthsClamped(moveInIsoDate, 1);
+    return targetIsoDate >= firstDue;
+  }
+  return true;
+}
+
+/**
+ * Returns the billing period covered for a bill due on `dueIsoDate`.
+ * Example: Move-in 2026-12-21 -> Due 2027-01-21 -> Period 2026-12-21 to 2027-01-20 ("Dec 21 – Jan 20").
+ */
+export function getBillingPeriodForDueDate(dueIsoDate: string): {
+  periodStart: string;
+  periodEnd: string;
+  dueDate: string;
+  billingPeriodKey: string;
+  periodLabel: string;
+} {
+  if (!isValidIsoDate(dueIsoDate)) {
+    return {
+      periodStart: dueIsoDate,
+      periodEnd: dueIsoDate,
+      dueDate: dueIsoDate,
+      billingPeriodKey: dueIsoDate,
+      periodLabel: dueIsoDate || "—",
+    };
+  }
+  const periodStart = addMonthsClamped(dueIsoDate, -1);
+  const dueMs = Date.parse(`${dueIsoDate}T00:00:00Z`);
+  const endDate = new Date(dueMs - 86_400_000);
+  const periodEnd = endDate.toISOString().slice(0, 10);
+  const fmt = (iso: string) =>
+    new Intl.DateTimeFormat("en-PH", { month: "long", day: "numeric", timeZone: "UTC" }).format(
+      new Date(`${iso}T00:00:00Z`),
+    );
+  return {
+    periodStart,
+    periodEnd,
+    dueDate: dueIsoDate,
+    billingPeriodKey: `${periodStart.slice(0, 7)}-01`,
+    periodLabel: `${fmt(periodStart)} – ${fmt(periodEnd)}`,
+  };
+}

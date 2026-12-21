@@ -36,8 +36,13 @@ export const manilaHour = (date: Date) =>
 
 export const greetingFor = (date: Date) => {
   const h = manilaHour(date);
-  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  if (h >= 5 && h < 12) return "Good Morning";
+  if (h >= 12 && h < 18) return "Good Afternoon";
+  return "Good Evening";
 };
+
+export const manilaTodayIso = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(new Date());
 
 /** "2026-12-01" -> "Dec" */
 export const monthLabel = (isoDate: string) =>

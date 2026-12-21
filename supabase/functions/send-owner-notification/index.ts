@@ -13,10 +13,13 @@ interface NotificationPayload {
     | "payment_received"
     | "partial_payment"
     | "overdue_billing"
+    | "outstanding_balance"
+    | "monthly_collection_summary"
     | "scheduled_billing_failed"
     | "test";
   renterId?: string | null;
   billingRecordId?: string | null;
+  invoiceNumber?: string;
   renterName?: string;
   roomNumber?: string;
   billingPeriod?: string;
@@ -27,6 +30,8 @@ interface NotificationPayload {
   waterCharge?: number;
   previousBalance?: number;
   totalAmountDue?: number;
+  amountPaid?: number;
+  outstandingBalance?: number;
   customMessage?: string;
 }
 
@@ -96,6 +101,22 @@ Deno.serve(async (req) => {
   const bhName = settings?.boarding_house_name ?? "ABL Boarding House";
 
   if (payload.notificationType !== "test" && payload.billingRecordId) {
+    // Stop collection reminders for fully paid or voided bills
+    if (
+      payload.notificationType === "upcoming_due" ||
+      payload.notificationType === "overdue_billing" ||
+      payload.notificationType === "outstanding_balance"
+    ) {
+      const { data: billStatusRow } = await admin
+        .from("billing_records")
+        .select("status, balance")
+        .eq("id", payload.billingRecordId)
+        .maybeSingle();
+      if (billStatusRow && (billStatusRow.status === "paid" || billStatusRow.status === "void" || Number(billStatusRow.balance ?? 0) <= 0)) {
+        return json(200, { skipped: true, reason: "Collection reminder skipped for settled/void bill" });
+      }
+    }
+
     const todayPrefix = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
     const { data: existing } = await admin
       .from("notification_logs")
@@ -133,18 +154,17 @@ Deno.serve(async (req) => {
     }
 
     const emailHtml = `
-      <h2>${bhName} — ${payload.notificationType.replace(/_/g, " ")}</h2>
+      <h2>${bhName} — ${payload.notificationType.replace(/_/g, " ").toUpperCase()}</h2>
       <p>${payload.customMessage ?? ""}</p>
       <ul>
-        <li><strong>Renter:</strong> ${payload.renterName ?? "—"}</li>
-        <li><strong>Room:</strong> ${payload.roomNumber ?? "—"}</li>
+        ${payload.invoiceNumber ? `<li><strong>Invoice Number:</strong> ${payload.invoiceNumber}</li>` : ""}
+        <li><strong>Renter Name:</strong> ${payload.renterName ?? "—"}</li>
+        <li><strong>Room Number:</strong> ${payload.roomNumber ?? "—"}</li>
         <li><strong>Billing Period:</strong> ${payload.billingPeriod ?? "—"}</li>
         <li><strong>Due Date:</strong> ${payload.dueDate ?? "—"}</li>
-        <li><strong>Monthly Rent:</strong> ₱${Number(payload.monthlyRent ?? 0).toFixed(2)}</li>
-        <li><strong>Electricity:</strong> ${Number(payload.electricityKwh ?? 0)} kWh (₱${Number(payload.electricityCharge ?? 0).toFixed(2)})</li>
-        <li><strong>Water Charge:</strong> ₱${Number(payload.waterCharge ?? 0).toFixed(2)}</li>
-        <li><strong>Previous Balance:</strong> ₱${Number(payload.previousBalance ?? 0).toFixed(2)}</li>
         <li><strong>Total Amount Due:</strong> ₱${Number(payload.totalAmountDue ?? 0).toFixed(2)}</li>
+        <li><strong>Amount Paid:</strong> ₱${Number(payload.amountPaid ?? 0).toFixed(2)}</li>
+        <li><strong>Outstanding Balance:</strong> ₱${Number(payload.outstandingBalance ?? payload.totalAmountDue ?? 0).toFixed(2)}</li>
       </ul>
     `;
 

@@ -212,3 +212,65 @@ export function matchesPaymentCollectionFilter(
   if (filter === "paid") return remaining <= 0;
   return true;
 }
+
+export function computeElectricityReading(params: {
+  previousReading: number;
+  currentReading: number;
+  ratePerKwh: number;
+}): { consumptionKwh: number; amount: number } {
+  const prev = Number(params.previousReading);
+  const curr = Number(params.currentReading);
+  const rate = Number(params.ratePerKwh);
+
+  if (!Number.isFinite(prev) || prev < 0) {
+    throw new Error("Previous meter reading cannot be negative.");
+  }
+  if (!Number.isFinite(curr) || curr < 0) {
+    throw new Error("Current meter reading cannot be negative.");
+  }
+  if (curr < prev) {
+    throw new Error("Current reading cannot be lower than previous reading.");
+  }
+  if (!Number.isFinite(rate) || rate < 0) {
+    throw new Error("Electricity rate cannot be negative.");
+  }
+
+  const consumptionKwh = Math.round((curr - prev) * 1000) / 1000;
+  const amount = round2(consumptionKwh * rate);
+  return { consumptionKwh, amount };
+}
+
+export function validateChronologicalReading(params: {
+  targetId?: string | null;
+  billingPeriod: string;
+  previousReading: number;
+  currentReading: number;
+  existingReadings: Array<{
+    id: string;
+    billing_period: string;
+    previous_reading: number;
+    current_reading: number;
+  }>;
+}): void {
+  const sorted = [...params.existingReadings]
+    .filter((r) => r.id !== params.targetId)
+    .sort((a, b) => a.billing_period.localeCompare(b.billing_period));
+
+  if (sorted.some((r) => r.billing_period === params.billingPeriod)) {
+    throw new Error("A reading already exists for this meter and billing period.");
+  }
+
+  const preceding = sorted.filter((r) => r.billing_period < params.billingPeriod).at(-1);
+  if (preceding && params.previousReading < Number(preceding.current_reading)) {
+    throw new Error(
+      `Previous reading (${params.previousReading}) cannot be less than preceding period closing reading (${preceding.current_reading}).`,
+    );
+  }
+
+  const succeeding = sorted.find((r) => r.billing_period > params.billingPeriod);
+  if (succeeding && params.currentReading > Number(succeeding.previous_reading)) {
+    throw new Error(
+      `Current reading (${params.currentReading}) cannot exceed succeeding period previous reading (${succeeding.previous_reading}).`,
+    );
+  }
+}

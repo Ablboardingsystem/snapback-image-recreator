@@ -22,6 +22,7 @@ import {
   getNextDueDate,
 } from "@/lib/billing-dates";
 import {
+  computeElectricityReading,
   computeMonthlyBillBreakdown,
   formatBillStatusLabel,
   type BillCalculationResult,
@@ -58,9 +59,15 @@ interface PreparedBreakdown {
   waterMode: WaterBillingMode;
   waterModeLabel: string;
   waterCalculationNote: string;
-  electricityPrev: number | null;
-  electricityCurr: number | null;
+  meterId: string | null;
+  meterNumber: string;
+  electricityPrev: number;
+  electricityCurr: number;
+  electricityRate: number;
   electricityMeterReadingId: string | null;
+  activeOccupantsInRoom: number;
+  waterRateUsed: number;
+  waterAmountOverride: number | null;
   waterMeterReadingId: string | null;
   warnings: string[];
   duplicateExists: boolean;
@@ -101,7 +108,7 @@ function BillingPage() {
       const { data, error } = await supabase
         .from("room_assignments")
         .select(
-          "id, renter_id, room_id, start_date, monthly_rent, renters!inner(id, full_name, status), rooms!inner(id, room_number, electricity_meters(id))",
+          "id, renter_id, room_id, start_date, monthly_rent, renters!inner(id, full_name, status), rooms!inner(id, room_number, electricity_meters(id, meter_number, is_active))",
         )
         .eq("status", "active")
         .eq("renters.status", "active");
@@ -216,10 +223,15 @@ function BillingPage() {
       );
     }
 
-    // 2. Electricity reading lookup (prevent double-billing same reading)
-    const roomMeters = (assign.rooms as { electricity_meters?: Array<{ id: string }> | { id: string } | null } | null)
-      ?.electricity_meters;
-    const meterId = Array.isArray(roomMeters) ? roomMeters[0]?.id : roomMeters?.id;
+    // 2. Electricity reading lookup (prevent double-billing same reading, carry forward latest closing reading)
+    const roomMeters = (
+      assign.rooms as {
+        electricity_meters?: Array<{ id: string; meter_number?: string; is_active?: boolean }> | { id: string; meter_number?: string; is_active?: boolean } | null;
+      } | null
+    )?.electricity_meters;
+    const meterObj = Array.isArray(roomMeters) ? roomMeters[0] : roomMeters;
+    const meterId = meterObj?.id ?? null;
+    const meterNumber = meterObj?.meter_number ?? "Unassigned";
 
     let meterReading: {
       id: string;
@@ -229,14 +241,20 @@ function BillingPage() {
       rate_per_kwh: number;
       amount: number;
     } | null = null;
+    let latestClosingReading = 0;
 
     if (meterId) {
-      const { data: readingRow } = await supabase
+      const { data: allReadings } = await supabase
         .from("meter_readings")
-        .select("id, previous_reading, current_reading, consumption_kwh, rate_per_kwh, amount")
+        .select("id, billing_period, previous_reading, current_reading, consumption_kwh, rate_per_kwh, amount")
         .eq("meter_id", meterId)
-        .eq("billing_period", periodKey)
-        .maybeSingle();
+        .order("billing_period", { ascending: false });
+
+      const readingRow = (allReadings ?? []).find((r) => r.billing_period === periodKey) ?? null;
+      const latestAny = (allReadings ?? [])[0] ?? null;
+      if (latestAny) {
+        latestClosingReading = Number(latestAny.current_reading ?? 0);
+      }
 
       if (readingRow) {
         const { data: usedItem } = await supabase
@@ -253,10 +271,18 @@ function BillingPage() {
           meterReading = readingRow;
         }
       }
+    } else {
+      warnings.push("No electricity meter is assigned to this room. Assign a meter in Rooms or Electricity Meters.");
     }
 
-    if (!meterReading) {
-      warnings.push("No valid electricity meter reading found for this billing period (Electricity set to ₱0.00).");
+    const defaultPrev = meterReading ? Number(meterReading.previous_reading) : latestClosingReading;
+    const defaultCurr = meterReading ? Number(meterReading.current_reading) : latestClosingReading;
+    const defaultRate = Number(meterReading?.rate_per_kwh ?? s?.electricity_rate ?? 0);
+
+    if (meterId && !meterReading) {
+      warnings.push(
+        `No closing reading saved yet for this period. Previous reading loaded (${formatNumber(defaultPrev)} kWh) — enter the Current Reading below.`,
+      );
     }
 
     // 3. Water mode & rate resolution (renter override -> room override -> global setting)
@@ -319,11 +345,17 @@ function BillingPage() {
       (prevBills ?? []).reduce((sum, b) => sum + Math.max(0, Number(b.balance ?? 0)), 0) +
       ((totalPriorBills ?? 0) === 0 ? renterPrefs.initialBalance : 0);
 
+    const elecCalc = computeElectricityReading({
+      previousReading: defaultPrev,
+      currentReading: defaultCurr,
+      ratePerKwh: defaultRate,
+    });
+
     const breakdown = computeMonthlyBillBreakdown({
       monthlyRent: Number(assign.monthly_rent),
-      electricityKwh: Number(meterReading?.consumption_kwh ?? 0),
-      electricityRate: Number(meterReading?.rate_per_kwh ?? s?.electricity_rate ?? 0),
-      electricityAmountOverride: meterReading ? Number(meterReading.amount) : 0,
+      electricityKwh: elecCalc.consumptionKwh,
+      electricityRate: defaultRate,
+      electricityAmountOverride: meterReading ? Number(meterReading.amount) : elecCalc.amount,
       waterMode: effectiveWaterMode,
       waterRate: effectiveWaterRate,
       waterAmountOverride,
@@ -355,9 +387,15 @@ function BillingPage() {
       waterMode: effectiveWaterMode,
       waterModeLabel,
       waterCalculationNote,
-      electricityPrev: meterReading ? Number(meterReading.previous_reading) : null,
-      electricityCurr: meterReading ? Number(meterReading.current_reading) : null,
+      meterId,
+      meterNumber,
+      electricityPrev: defaultPrev,
+      electricityCurr: defaultCurr,
+      electricityRate: defaultRate,
       electricityMeterReadingId: meterReading?.id ?? null,
+      activeOccupantsInRoom: activeInRoom,
+      waterRateUsed: effectiveWaterRate,
+      waterAmountOverride,
       waterMeterReadingId,
       warnings,
       duplicateExists: Boolean(existingBill),
@@ -374,11 +412,77 @@ function BillingPage() {
     setPrepared(result);
   }
 
+  function updatePreparedElectricity(nextCurr: number, nextRate: number) {
+    setPrepared((prev) => {
+      if (!prev) return prev;
+      const safePrev = Math.max(0, prev.electricityPrev);
+      const safeCurr = Number.isFinite(nextCurr) ? nextCurr : safePrev;
+      const safeRate = Number.isFinite(nextRate) && nextRate >= 0 ? nextRate : prev.electricityRate;
+      const isValidRange = safeCurr >= safePrev && safeCurr >= 0;
+      const elecCalc = isValidRange
+        ? computeElectricityReading({ previousReading: safePrev, currentReading: safeCurr, ratePerKwh: safeRate })
+        : { consumptionKwh: 0, amount: 0 };
+
+      const breakdown = computeMonthlyBillBreakdown({
+        monthlyRent: prev.breakdown.rentAmount,
+        electricityKwh: elecCalc.consumptionKwh,
+        electricityRate: safeRate,
+        electricityAmountOverride: elecCalc.amount,
+        waterMode: prev.waterMode,
+        waterRate: prev.waterRateUsed,
+        waterAmountOverride: prev.waterAmountOverride,
+        renterOccupants: prev.occupants,
+        activeOccupantsInRoom: prev.activeOccupantsInRoom,
+        internetFee: prev.internetFee,
+        internetBillingType: prev.internetBillingType,
+        previousBalance: prev.breakdown.previousBalance,
+        otherAmount: prev.breakdown.otherAmount,
+      });
+
+      return {
+        ...prev,
+        electricityCurr: safeCurr,
+        electricityRate: safeRate,
+        breakdown,
+      };
+    });
+  }
+
   const createBillMutation = useMutation({
     mutationFn: async () => {
       if (!prepared) throw new Error("Click PREPARE BILLING first.");
       if (prepared.duplicateExists) {
         throw new Error("A bill already exists for this renter and billing period.");
+      }
+      if (!prepared.meterId) {
+        throw new Error("Cannot create bill: no electricity meter is assigned to this room.");
+      }
+      const { amount: elecAmount } = computeElectricityReading({
+        previousReading: prepared.electricityPrev,
+        currentReading: prepared.electricityCurr,
+        ratePerKwh: prepared.electricityRate,
+      });
+
+      let readingId = prepared.electricityMeterReadingId;
+      if (!readingId) {
+        const { data: savedReading, error: readErr } = await supabase
+          .from("meter_readings")
+          .upsert(
+            {
+              meter_id: prepared.meterId,
+              billing_period: prepared.billingPeriodKey,
+              reading_date: billingDate,
+              previous_reading: prepared.electricityPrev,
+              current_reading: prepared.electricityCurr,
+              rate_per_kwh: prepared.electricityRate,
+              amount: elecAmount,
+            },
+            { onConflict: "meter_id,billing_period" },
+          )
+          .select("id")
+          .single();
+        if (readErr) throw readErr;
+        readingId = savedReading.id;
       }
 
       const b = prepared.breakdown;
@@ -433,14 +537,11 @@ function BillingPage() {
         {
           billing_record_id: inserted.id,
           item_type: "electricity",
-          description:
-            prepared.electricityPrev !== null && prepared.electricityCurr !== null
-              ? `Electricity (${formatNumber(prepared.electricityPrev)} → ${formatNumber(prepared.electricityCurr)} = ${formatNumber(b.electricityKwh)} kWh)`
-              : `Electricity (${formatNumber(b.electricityKwh)} kWh)`,
+          description: `Electricity (${prepared.meterNumber}: ${formatNumber(prepared.electricityPrev)} → ${formatNumber(prepared.electricityCurr)} = ${formatNumber(b.electricityKwh)} kWh)`,
           quantity: b.electricityKwh,
           unit_price: b.electricityRate,
           amount: b.electricityAmount,
-          meter_reading_id: prepared.electricityMeterReadingId,
+          meter_reading_id: readingId,
         },
         {
           billing_record_id: inserted.id,
@@ -510,6 +611,7 @@ function BillingPage() {
       setNotes("");
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
+      void queryClient.invalidateQueries({ queryKey: ["meter-readings"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
@@ -620,6 +722,7 @@ function BillingPage() {
       toast.success(`Generated ${created} due bill(s)${skipped > 0 ? `, ${skipped} already existed` : ""}`);
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
+      void queryClient.invalidateQueries({ queryKey: ["meter-readings"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
@@ -637,6 +740,7 @@ function BillingPage() {
       toast.success("Bill voided");
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
+      void queryClient.invalidateQueries({ queryKey: ["meter-readings"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
@@ -919,6 +1023,10 @@ function BillingPage() {
                   <h3 className="text-lg font-bold">
                     {prepared.renterName} · Room {prepared.roomNumber}
                   </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Move-in Date: <strong>{formatShortDate(prepared.moveInDate)}</strong> · Monthly Rent:{" "}
+                    <strong>{formatPeso(prepared.breakdown.rentAmount)}</strong>
+                  </p>
                 </div>
                 <div className="text-xs sm:text-right">
                   <p>
@@ -929,6 +1037,57 @@ function BillingPage() {
                     <span className="text-muted-foreground">Due Date:</span>{" "}
                     <strong>{formatShortDate(prepared.dueDate)}</strong>
                   </p>
+                </div>
+              </div>
+
+              {/* Editable Electricity Meter & Closing Reading */}
+              <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Electricity Meter ({prepared.meterNumber})
+                  </p>
+                  {prepared.electricityCurr < prepared.electricityPrev && (
+                    <span className="text-xs font-semibold text-destructive">
+                      Current reading cannot be lower than previous ({formatNumber(prepared.electricityPrev)} kWh)
+                    </span>
+                  )}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Previous Reading (kWh)</Label>
+                    <Input value={String(prepared.electricityPrev)} disabled className="bg-muted" />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="prep-curr" className="text-xs">Current / Closing Reading (kWh) *</Label>
+                    <Input
+                      id="prep-curr"
+                      type="number"
+                      step="0.001"
+                      min={prepared.electricityPrev}
+                      value={String(prepared.electricityCurr)}
+                      disabled={Boolean(prepared.electricityMeterReadingId)}
+                      onChange={(e) => updatePreparedElectricity(Number(e.target.value), prepared.electricityRate)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="prep-rate" className="text-xs">Rate (₱/kWh)</Label>
+                    <Input
+                      id="prep-rate"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={String(prepared.electricityRate)}
+                      disabled={Boolean(prepared.electricityMeterReadingId)}
+                      onChange={(e) => updatePreparedElectricity(prepared.electricityCurr, Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">Consumption & Amount</Label>
+                    <div className="flex h-9 items-center justify-between rounded-md border border-border bg-background px-3 text-xs font-semibold">
+                      <span>{formatNumber(prepared.breakdown.electricityKwh)} kWh</span>
+                      <span className="text-primary">{formatPeso(prepared.breakdown.electricityAmount)}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -988,7 +1147,12 @@ function BillingPage() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={createBillMutation.isPending || prepared.duplicateExists}
+                  disabled={
+                    createBillMutation.isPending ||
+                    prepared.duplicateExists ||
+                    !prepared.meterId ||
+                    prepared.electricityCurr < prepared.electricityPrev
+                  }
                 >
                   {createBillMutation.isPending ? "Creating Bill..." : "CREATE BILL"}
                 </Button>

@@ -17,8 +17,10 @@ import {
 } from "@/lib/billing-dates";
 import {
   computeCashPaymentDetails,
+  computeElectricityReading,
   computeMonthlyBillBreakdown,
   matchesPaymentCollectionFilter,
+  validateChronologicalReading,
 } from "@/lib/billing-engine";
 import { greetingFor } from "@/lib/format";
 import {
@@ -107,12 +109,12 @@ describe("ABL Critical System Fix — Billing, POS Payments, Barcode, Login Aler
 
       const periodDec = getBillingPeriodForDueDate("2026-12-21");
       expect(periodDec.billingPeriodKey).toBe("2026-12-01");
-      expect(periodDec.periodStart).toBe("2026-12-21");
-      expect(periodDec.periodEnd).toBe("2027-01-20");
+      expect(periodDec.periodStart).toBe("2026-11-21");
+      expect(periodDec.periodEnd).toBe("2026-12-20");
       const periodJan = getBillingPeriodForDueDate("2027-01-21");
       expect(periodJan.billingPeriodKey).toBe("2027-01-01");
-      expect(periodJan.periodStart).toBe("2027-01-21");
-      expect(periodJan.periodEnd).toBe("2027-02-20");
+      expect(periodJan.periodStart).toBe("2026-12-21");
+      expect(periodJan.periodEnd).toBe("2027-01-20");
     });
   });
 
@@ -420,5 +422,82 @@ describe("Kiko (Nov 20) & Juan Dela Cruz (Nov 21) on Dec 21, 2026", () => {
     );
     expect(migration).toContain("CREATE UNIQUE INDEX IF NOT EXISTS billing_records_active_period_uidx");
     expect(migration).toContain("WHERE (status <> 'void')");
+  });
+});
+
+describe("Automatic Electricity Billing & Meter Reading Validation", () => {
+  it("computes Nov 20 -> Dec 19 first cycle and Dec 20 -> Jan 19 second cycle", () => {
+    const first = getBillingPeriodForDueDate("2026-12-20");
+    expect(first.periodStart).toBe("2026-11-20");
+    expect(first.periodEnd).toBe("2026-12-19");
+
+    const second = getBillingPeriodForDueDate("2027-01-20");
+    expect(second.periodStart).toBe("2026-12-20");
+    expect(second.periodEnd).toBe("2027-01-19");
+  });
+
+  it("calculates 1,250 -> 1,380 kWh at ₱14.00 = ₱1,820.00 and rejects lower current reading", () => {
+    const ok = computeElectricityReading({
+      previousReading: 1250,
+      currentReading: 1380,
+      ratePerKwh: 14,
+    });
+    expect(ok.consumptionKwh).toBe(130);
+    expect(ok.amount).toBe(1820);
+
+    expect(() =>
+      computeElectricityReading({ previousReading: 1380, currentReading: 1250, ratePerKwh: 14 }),
+    ).toThrow("Current reading cannot be lower than previous reading.");
+
+    expect(() =>
+      computeElectricityReading({ previousReading: -1, currentReading: 100, ratePerKwh: 14 }),
+    ).toThrow("Previous meter reading cannot be negative.");
+  });
+
+  it("validates chronological readings and prevents duplicate meter+period readings", () => {
+    const existing = [
+      { id: "r1", billing_period: "2026-11-01", previous_reading: 1000, current_reading: 1250 },
+      { id: "r2", billing_period: "2027-01-01", previous_reading: 1380, current_reading: 1500 },
+    ];
+
+    // Valid Dec reading
+    expect(() =>
+      validateChronologicalReading({
+        billingPeriod: "2026-12-01",
+        previousReading: 1250,
+        currentReading: 1380,
+        existingReadings: existing,
+      }),
+    ).not.toThrow();
+
+    // Duplicate period
+    expect(() =>
+      validateChronologicalReading({
+        billingPeriod: "2026-11-01",
+        previousReading: 1000,
+        currentReading: 1100,
+        existingReadings: existing,
+      }),
+    ).toThrow("A reading already exists for this meter and billing period.");
+
+    // Previous < preceding closing
+    expect(() =>
+      validateChronologicalReading({
+        billingPeriod: "2026-12-01",
+        previousReading: 1200,
+        currentReading: 1380,
+        existingReadings: existing,
+      }),
+    ).toThrow("preceding period closing reading");
+
+    // Current > succeeding previous
+    expect(() =>
+      validateChronologicalReading({
+        billingPeriod: "2026-12-01",
+        previousReading: 1250,
+        currentReading: 1400,
+        existingReadings: existing,
+      }),
+    ).toThrow("succeeding period previous reading");
   });
 });

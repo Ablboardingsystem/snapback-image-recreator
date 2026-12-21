@@ -118,7 +118,7 @@ export function getLatestAnniversaryOnOrBefore(
 
 /**
  * Returns the billing period covered for a bill due on `dueIsoDate`.
- * Example: Billing anniversary 2026-12-20 -> Period 2026-12-20 to 2027-01-19 ("December 20 – January 19").
+ * Example: Move-in 2026-11-20 -> First due 2026-12-20 -> Period 2026-11-20 to 2026-12-19 ("November 20 – December 19").
  * Uses `dueIsoDate`'s YYYY-MM-01 as the unique `billingPeriodKey`.
  */
 export function getBillingPeriodForDueDate(dueIsoDate: string): {
@@ -137,10 +137,9 @@ export function getBillingPeriodForDueDate(dueIsoDate: string): {
       periodLabel: dueIsoDate || "—",
     };
   }
-  const periodStart = dueIsoDate;
-  const nextAnniversary = addMonthsClamped(dueIsoDate, 1);
-  const nextMs = Date.parse(`${nextAnniversary}T00:00:00Z`);
-  const endDate = new Date(nextMs - 86_400_000);
+  const periodStart = addMonthsClamped(dueIsoDate, -1);
+  const dueMs = Date.parse(`${dueIsoDate}T00:00:00Z`);
+  const endDate = new Date(dueMs - 86_400_000);
   const periodEnd = endDate.toISOString().slice(0, 10);
   const fmt = (iso: string) =>
     new Intl.DateTimeFormat("en-PH", { month: "long", day: "numeric", timeZone: "UTC" }).format(

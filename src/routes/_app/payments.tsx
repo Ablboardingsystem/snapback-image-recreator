@@ -90,7 +90,7 @@ function PaymentsPage() {
       const { data, error } = await supabase
         .from("billing_records")
         .select(
-          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, renters(full_name, mobile), rooms(room_number), billing_items(item_type, quantity, unit_price, amount)",
+          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, renters(full_name, mobile), rooms(room_number), room_assignments(start_date), billing_items(item_type, quantity, unit_price, amount)",
         )
         .neq("status", "void")
         .order("due_date", { ascending: true });
@@ -580,6 +580,7 @@ function PaymentsPage() {
                   <TableHead>Invoice No.</TableHead>
                   <TableHead>Renter Name</TableHead>
                   <TableHead>Room</TableHead>
+                  <TableHead>Move-in Date</TableHead>
                   <TableHead>Billing Period</TableHead>
                   <TableHead>Due Date</TableHead>
                   <TableHead>Total Due</TableHead>
@@ -592,7 +593,7 @@ function PaymentsPage() {
               <TableBody>
                 {filteredBills.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                    <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
                       No bills match the current filters.
                     </TableCell>
                   </TableRow>
@@ -600,6 +601,7 @@ function PaymentsPage() {
                   filteredBills.map((b) => {
                     const st = formatBillStatusLabel(b.status, b.due_date);
                     const rem = Math.max(0, Number(b.balance ?? Number(b.total_amount) - Number(b.amount_paid)));
+                    const moveIn = (b.room_assignments as { start_date?: string } | null)?.start_date ?? "";
                     return (
                       <TableRow key={b.id}>
                         <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
@@ -607,6 +609,7 @@ function PaymentsPage() {
                           {(b.renters as { full_name?: string } | null)?.full_name ?? "—"}
                         </TableCell>
                         <TableCell>Room {(b.rooms as { room_number?: string } | null)?.room_number ?? "—"}</TableCell>
+                        <TableCell>{moveIn ? formatShortDate(moveIn) : "—"}</TableCell>
                         <TableCell>{formatShortDate(b.billing_period)}</TableCell>
                         <TableCell>{b.due_date ? formatShortDate(b.due_date) : "—"}</TableCell>
                         <TableCell>{formatPeso(Number(b.total_amount))}</TableCell>

@@ -86,7 +86,7 @@ function BillingPage() {
       const { data, error } = await supabase
         .from("billing_records")
         .select(
-          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, previous_balance, other_amount, total_amount, amount_paid, balance, status, renters(full_name), rooms(room_number)",
+          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, previous_balance, other_amount, total_amount, amount_paid, balance, status, renters(full_name), rooms(room_number), room_assignments(start_date)",
         )
         .order("created_at", { ascending: false })
         .limit(150);
@@ -202,7 +202,7 @@ function BillingPage() {
     // 1. Check existing non-void bill for this renter, room, and period
     const { data: existingBill } = await supabase
       .from("billing_records")
-      .select("id, bill_number")
+      .select("id, bill_number, total_amount, amount_paid, balance, status")
       .eq("renter_id", assign.renter_id)
       .eq("room_id", assign.room_id)
       .eq("billing_period", periodKey)
@@ -210,7 +210,10 @@ function BillingPage() {
       .maybeSingle();
 
     if (existingBill) {
-      warnings.push(`A bill (${existingBill.bill_number}) already exists for this renter and billing period.`);
+      const rem = Math.max(0, Number(existingBill.balance ?? Number(existingBill.total_amount) - Number(existingBill.amount_paid)));
+      warnings.push(
+        `Existing invoice ${existingBill.bill_number} (${formatBillStatusLabel(existingBill.status, dueIso).label}) already exists for this period — Remaining Balance: ${formatPeso(rem)}.`,
+      );
     }
 
     // 2. Electricity reading lookup (prevent double-billing same reading)
@@ -509,6 +512,8 @@ function BillingPage() {
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
+      void queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -617,6 +622,8 @@ function BillingPage() {
       void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
+      void queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -629,7 +636,10 @@ function BillingPage() {
     onSuccess: () => {
       toast.success("Bill voided");
       void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -816,6 +826,78 @@ function BillingPage() {
             </div>
           </div>
 
+          {/* Visible Eligible Due & Overdue Renters Table */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Due & Overdue Renters Needing Billing ({eligibleItems.length})
+              </p>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Renter</TableHead>
+                    <TableHead>Room</TableHead>
+                    <TableHead>Move-in Date</TableHead>
+                    <TableHead>Billing Due Date</TableHead>
+                    <TableHead>Billing Period</TableHead>
+                    <TableHead>Monthly Rent</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {eligibleItems.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
+                        No unbilled due or overdue renters for {formatShortDate(billingDate)}.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    eligibleItems.map((item) => {
+                      const a = item.assignment;
+                      const rName = (a.renters as { full_name?: string } | null)?.full_name ?? "Renter";
+                      const rmNum = (a.rooms as { room_number?: string } | null)?.room_number ?? "—";
+                      return (
+                        <TableRow key={item.key} className={item.dueStatus === "overdue" ? "bg-rose-500/5" : ""}>
+                          <TableCell className="font-semibold">{rName}</TableCell>
+                          <TableCell>Room {rmNum}</TableCell>
+                          <TableCell>{formatShortDate(a.start_date)}</TableCell>
+                          <TableCell>{formatShortDate(item.dueDate)}</TableCell>
+                          <TableCell className="text-xs">{item.periodLabel}</TableCell>
+                          <TableCell className="font-medium">{formatPeso(Number(a.monthly_rent))}</TableCell>
+                          <TableCell>
+                            <Badge variant={item.dueStatus === "overdue" ? "destructive" : "secondary"}>
+                              {item.dueStatus === "overdue"
+                                ? "Overdue"
+                                : item.dueStatus === "due_today"
+                                  ? "Due Today"
+                                  : "Upcoming"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={async () => {
+                                setSelectedAssignmentId(item.key);
+                                const res = await prepareForAssignment(a, item.dueDate, Number(otherAmount) || 0);
+                                setPrepared(res);
+                              }}
+                            >
+                              Prepare Billing
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+
           {/* Prepared Bill Breakdown Preview */}
           {prepared && (
             <form onSubmit={handleCreateSubmit} className="rounded-xl border-2 border-primary/30 bg-card p-5 space-y-4">
@@ -953,6 +1035,7 @@ function BillingPage() {
                   <TableHead>Invoice No.</TableHead>
                   <TableHead>Renter</TableHead>
                   <TableHead>Room</TableHead>
+                  <TableHead>Move-in Date</TableHead>
                   <TableHead>Period</TableHead>
                   <TableHead>Due Date</TableHead>
                   <TableHead>Total Due</TableHead>
@@ -965,13 +1048,14 @@ function BillingPage() {
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                    <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
                       No billing records found.
                     </TableCell>
                   </TableRow>
                 ) : (
                   filtered.map((b) => {
                     const st = formatBillStatusLabel(b.status, b.due_date);
+                    const moveIn = (b.room_assignments as { start_date?: string } | null)?.start_date ?? "";
                     return (
                       <TableRow key={b.id}>
                         <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
@@ -979,6 +1063,7 @@ function BillingPage() {
                           {(b.renters as { full_name?: string } | null)?.full_name ?? "—"}
                         </TableCell>
                         <TableCell>Room {(b.rooms as { room_number?: string } | null)?.room_number ?? "—"}</TableCell>
+                        <TableCell>{moveIn ? formatShortDate(moveIn) : "—"}</TableCell>
                         <TableCell>{formatShortDate(b.billing_period)}</TableCell>
                         <TableCell>{b.due_date ? formatShortDate(b.due_date) : "—"}</TableCell>
                         <TableCell className="font-semibold">{formatPeso(Number(b.total_amount))}</TableCell>

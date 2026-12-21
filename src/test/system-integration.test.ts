@@ -412,4 +412,13 @@ describe("Kiko (Nov 20) & Juan Dela Cruz (Nov 21) on Dec 21, 2026", () => {
     );
     expect(needsAfter).toHaveLength(0);
   });
+
+  it("enforces partial unique index for non-void bills so voided bills can be re-billed without duplicates", () => {
+    const migration = readFileSync(
+      resolve(process.cwd(), "drizzle/migrations/0003_partial_unique_active_bills.sql"),
+      "utf8",
+    );
+    expect(migration).toContain("CREATE UNIQUE INDEX IF NOT EXISTS billing_records_active_period_uidx");
+    expect(migration).toContain("WHERE (status <> 'void')");
+  });
 });

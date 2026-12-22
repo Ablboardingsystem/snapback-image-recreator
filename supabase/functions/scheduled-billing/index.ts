@@ -436,7 +436,6 @@ Deno.serve(async (req) => {
             notificationType: "renter_due_reminder",
             renterId: a.renter_id,
             billingRecordId: existingBill?.id ?? null,
-            recipientEmail: renter.email ?? "",
             renterName: renter.full_name ?? "Renter",
             roomNumber: room?.room_number ?? "—",
             billingPeriod: currentPeriodKey,

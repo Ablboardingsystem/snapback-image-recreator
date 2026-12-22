@@ -101,6 +101,14 @@ function renderTemplate(template: string, values: Record<string, string>): strin
   });
 }
 
+function extractFirstName(fullName: string | null | undefined, fallback = "Valued Renter"): string {
+  const cleaned = (fullName ?? "").trim().replace(/\s+/g, " ");
+  if (!cleaned) return fallback;
+  const firstToken = cleaned.split(" ")[0] ?? "";
+  if (!firstToken) return fallback;
+  return firstToken.charAt(0).toUpperCase() + firstToken.slice(1).toLowerCase();
+}
+
 function textToHtmlParagraphs(text: string): string {
   return text
     .split(/\n{2,}/)
@@ -453,15 +461,47 @@ Deno.serve(async (req) => {
       payload.notificationType === "owner_monthly_summary" || payload.notificationType === "owner_test_email";
 
     let targetEmail = "";
-    if (payload.recipientEmail?.trim()) {
-      targetEmail = payload.recipientEmail.trim();
-    } else if (payload.notificationType === "renter_due_reminder" && payload.renterId) {
-      const { data: renterRow } = await admin
+    let authoritativeRenterName = payload.renterName ?? "Valued Renter";
+
+    if (payload.notificationType === "renter_due_reminder") {
+      // Renters Module is the single source of truth for renter identity and email.
+      if (!payload.renterId) {
+        const errMsg = "Skipped: missing renterId for renter reminder.";
+        await admin.from("notification_logs").insert({
+          renter_id: null,
+          billing_record_id: payload.billingRecordId ?? null,
+          channel: "email",
+          notification_type: "renter_email_skipped",
+          subject: `[${bhName}] Renter Email Skipped`,
+          message: `${errMsg}${payload.billingPeriod ? ` [Period: ${payload.billingPeriod}]` : ""}`,
+          status: "failed",
+          error: errMsg,
+        });
+        return json(200, { ok: false, skipped: true, error: errMsg });
+      }
+      const { data: renterRow, error: renterErr } = await admin
         .from("renters")
         .select("email, full_name")
         .eq("id", payload.renterId)
         .maybeSingle();
-      targetEmail = renterRow?.email?.trim() ?? "";
+      if (renterErr || !renterRow) {
+        const errMsg = `Skipped: renter record not found for ID ${payload.renterId}.`;
+        await admin.from("notification_logs").insert({
+          renter_id: payload.renterId,
+          billing_record_id: payload.billingRecordId ?? null,
+          channel: "email",
+          notification_type: "renter_email_skipped",
+          subject: `[${bhName}] Renter Email Skipped`,
+          message: `${errMsg}${payload.billingPeriod ? ` [Period: ${payload.billingPeriod}]` : ""}`,
+          status: "failed",
+          error: errMsg,
+        });
+        return json(200, { ok: false, skipped: true, error: errMsg });
+      }
+      targetEmail = renterRow.email?.trim() ?? "";
+      authoritativeRenterName = renterRow.full_name?.trim() || authoritativeRenterName;
+    } else if (payload.recipientEmail?.trim()) {
+      targetEmail = payload.recipientEmail.trim();
     } else {
       targetEmail = ownerEmail;
     }
@@ -497,7 +537,8 @@ Deno.serve(async (req) => {
         isTest: payload.notificationType === "owner_test_email",
       });
     } else if (isRenterReminder) {
-      const renterName = payload.renterName ?? "Valued Renter";
+      const renterName = authoritativeRenterName;
+      const renterFirstName = extractFirstName(renterName);
       const roomNumber = payload.roomNumber ?? "—";
       const billingPeriod = payload.billingPeriod ?? "Current Cycle";
       const dueDate = payload.dueDate ?? "Today";
@@ -511,7 +552,7 @@ Deno.serve(async (req) => {
       const outstandingBalance = Number(payload.outstandingBalance ?? Math.max(0, totalDue - amountPaid));
 
       const renterVars: Record<string, string> = {
-        "{{renter_name}}": renterName,
+        "{{renter_name}}": renterFirstName,
         "{{room_number}}": roomNumber,
         "{{billing_period}}": billingPeriod,
         "{{due_date}}": dueDate,

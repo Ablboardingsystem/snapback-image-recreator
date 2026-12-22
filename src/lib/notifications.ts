@@ -74,6 +74,18 @@ export function renderTemplate(template: string, values: Record<string, string>)
   });
 }
 
+export function extractFirstName(fullName: string | null | undefined, fallback = "Valued Renter"): string {
+  const cleaned = (fullName ?? "").trim().replace(/\s+/g, " ");
+  if (!cleaned) return fallback;
+  const firstToken = cleaned.split(" ")[0] ?? "";
+  if (!firstToken) return fallback;
+  return firstToken.charAt(0).toUpperCase() + firstToken.slice(1).toLowerCase();
+}
+
+export function isValidEmailAddress(email: string | null | undefined): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email ?? "").trim());
+}
+
 export const notificationPrefsSchema = z.object({
   emailEnabled: z.boolean(),
   ownerSummaryEnabled: z.boolean(),

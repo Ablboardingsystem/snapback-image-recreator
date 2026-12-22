@@ -10,7 +10,9 @@ import {
   DEFAULT_RENTER_EMAIL_SUBJECT,
   OWNER_TEMPLATE_PLACEHOLDERS,
   TEMPLATE_PLACEHOLDERS,
+  extractFirstName,
   findInvalidPlaceholders,
+  isValidEmailAddress,
   notificationPrefsSchema,
   renderTemplate,
   validateEmailTemplate,
@@ -70,11 +72,27 @@ describe("Owner & Renter Email Notification Templates and Settings", () => {
     expect(sendFn).toContain("Duplicate renter reminder prevented");
     expect(sendFn).toContain("Duplicate owner monthly summary prevented");
     expect(sendFn).toContain('billStatusRow.status === "paid"');
+    expect(sendFn).toContain('.from("renters")');
+    expect(sendFn).toContain("extractFirstName(renterName)");
 
     expect(schedFn).toContain("Asia/Manila");
     expect(schedFn).toContain("owner_monthly_summary");
     expect(schedFn).toContain("renter_due_reminder");
     expect(schedFn).toContain('existingBill.status === "paid"');
     expect(schedFn).toContain("addMonthsClamped");
+    expect(schedFn).not.toContain("recipientEmail:");
+  });
+
+  it("extracts renter first name safely and validates email addresses", () => {
+    expect(extractFirstName("Juan Dela Cruz")).toBe("Juan");
+    expect(extractFirstName("  JUAN   DELA CRUZ  ")).toBe("Juan");
+    expect(extractFirstName("maria")).toBe("Maria");
+    expect(extractFirstName("   ")).toBe("Valued Renter");
+    expect(extractFirstName(null)).toBe("Valued Renter");
+
+    expect(isValidEmailAddress("adrian.jhaymarts@gmail.com")).toBe(true);
+    expect(isValidEmailAddress("")).toBe(false);
+    expect(isValidEmailAddress("not-an-email")).toBe(false);
+    expect(isValidEmailAddress(null)).toBe(false);
   });
 });

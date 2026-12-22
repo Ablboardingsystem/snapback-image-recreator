@@ -66,8 +66,9 @@ export function planBillingReconciliationForMoveInChange(params: {
   oldMoveInDate: string;
   newMoveInDate: string;
   today: string;
+  linkedPaymentBillIds?: Set<string>;
 }): ReconciliationPlan {
-  const { bills, oldMoveInDate, newMoveInDate, today } = params;
+  const { bills, oldMoveInDate, newMoveInDate, today, linkedPaymentBillIds } = params;
   const actions: ReconciliationAction[] = [];
 
   const nonVoid = bills
@@ -97,7 +98,11 @@ export function planBillingReconciliationForMoveInChange(params: {
       group[group.length - 1];
 
     for (const bill of group) {
-      const hasPayments = bill.status === "paid" || bill.status === "partial" || Number(bill.amount_paid) > 0;
+      const hasPayments =
+        bill.status === "paid" ||
+        bill.status === "partial" ||
+        Number(bill.amount_paid) > 0 ||
+        Boolean(linkedPaymentBillIds?.has(bill.id));
 
       if (bill.status === "paid") {
         preservedPaidCount++;
@@ -197,21 +202,29 @@ export async function reconcileRenterBillingOnMoveInChange(params: {
   newMoveInDate: string;
   today: string;
 }): Promise<ReconciliationPlan> {
-  const { data: bills, error } = await supabase
-    .from("billing_records")
-    .select(
-      "id, renter_id, room_id, assignment_id, billing_period, due_date, status, amount_paid, total_amount, balance, notes, created_at",
-    )
-    .eq("renter_id", params.renterId)
-    .neq("status", "void");
+  const [{ data: bills, error }, { data: paymentRows }] = await Promise.all([
+    supabase
+      .from("billing_records")
+      .select(
+        "id, renter_id, room_id, assignment_id, billing_period, due_date, status, amount_paid, total_amount, balance, notes, created_at",
+      )
+      .eq("renter_id", params.renterId)
+      .neq("status", "void"),
+    supabase.from("payments").select("billing_record_id").eq("renter_id", params.renterId),
+  ]);
 
   if (error) throw error;
+
+  const linkedPaymentBillIds = new Set<string>(
+    (paymentRows ?? []).map((p) => p.billing_record_id).filter((id): id is string => Boolean(id)),
+  );
 
   const plan = planBillingReconciliationForMoveInChange({
     bills: (bills ?? []) as ReconcilableBill[],
     oldMoveInDate: params.oldMoveInDate,
     newMoveInDate: params.newMoveInDate,
     today: params.today,
+    linkedPaymentBillIds,
   });
 
   for (const act of plan.actions) {

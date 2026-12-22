@@ -169,4 +169,39 @@ describe("Move-in Date Editing, Billing Reconciliation & Owner Alert Integration
     expect(sendFn).toContain("[Due: ${dueEventKey}]");
     expect(schedFn).toContain("dueDateKey: today");
   });
+
+  it("BOY PASLOT scenario: correcting Oct 22 to Nov 22 removes Oct 22 eligibility, voids obsolete unposted Nov bill, and creates no new bill", () => {
+    // Step 1-2: Original Oct 22, 2026 move-in -> on Nov 22, 2026, Nov 22 (period 2026-11-01) is eligible
+    const beforeCorrection = getMissingBillingPeriodsForAssignment("2026-10-22", "2026-11-22", new Set());
+    expect(beforeCorrection).toHaveLength(1);
+    expect(beforeCorrection[0]?.dueDate).toBe("2026-11-22");
+    expect(beforeCorrection[0]?.billingPeriodKey).toBe("2026-11-01");
+
+    // Step 3-5: Edit move-in date from 2026-10-22 to 2026-11-22 (same renter ID)
+    // Any obsolete unpaid 2026-11-01 bill generated from Oct 22 is voided; no new bill is created
+    const plan = planBillingReconciliationForMoveInChange({
+      oldMoveInDate: "2026-10-22",
+      newMoveInDate: "2026-11-22",
+      today: "2026-11-22",
+      bills: [makeBill({ id: "b-oct-based", billing_period: "2026-11-01", due_date: "2026-11-22", status: "unpaid", total_amount: 4000, balance: 4000 })],
+    });
+    expect(plan.voidedCount).toBe(1);
+    expect(plan.actions[0]?.action).toBe("void_obsolete");
+
+    // After correction, on 2026-11-22 nothing is due yet; first due date is Dec 22, 2026
+    expect(getMissingBillingPeriodsForAssignment("2026-11-22", "2026-11-22", new Set())).toHaveLength(0);
+    expect(getBillingAnniversaries("2026-11-22", 1)).toEqual(["2026-12-22"]);
+    expect(getMissingBillingPeriodsForAssignment("2026-11-22", "2026-12-22", new Set())).toHaveLength(1);
+
+    // Linked payment records are never voided even if amount_paid is 0
+    const protectedPlan = planBillingReconciliationForMoveInChange({
+      oldMoveInDate: "2026-10-22",
+      newMoveInDate: "2026-11-22",
+      today: "2026-11-22",
+      bills: [makeBill({ id: "b-linked", billing_period: "2026-11-01", due_date: "2026-11-22", status: "unpaid", amount_paid: 0 })],
+      linkedPaymentBillIds: new Set(["b-linked"]),
+    });
+    expect(protectedPlan.voidedCount).toBe(0);
+    expect(protectedPlan.preservedPartialCount).toBe(1);
+  });
 });

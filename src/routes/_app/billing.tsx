@@ -101,7 +101,7 @@ function BillingPage() {
   const [prepared, setPrepared] = useState<PreparedBreakdown | null>(null);
 
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue" | "void">("all");
 
   const billsQuery = useQuery({
     queryKey: ["billing-records"],
@@ -831,6 +831,8 @@ function BillingPage() {
     const q = search.trim().toLowerCase();
     return (billsQuery.data ?? []).filter((b) => {
       const st = formatBillStatusLabel(b.status, b.due_date);
+      if (statusFilter === "all" && b.status === "void") return false;
+      if (statusFilter === "void" && b.status !== "void") return false;
       if (statusFilter === "unpaid" && st.tone !== "unpaid") return false;
       if (statusFilter === "partial" && st.tone !== "partial") return false;
       if (statusFilter === "paid" && st.tone !== "paid") return false;
@@ -1293,6 +1295,7 @@ function BillingPage() {
                 <SelectItem value="partial">Partially Paid</SelectItem>
                 <SelectItem value="paid">Fully Paid</SelectItem>
                 <SelectItem value="overdue">Overdue</SelectItem>
+                <SelectItem value="void">Void / Obsolete</SelectItem>
               </SelectContent>
             </Select>
           </div>

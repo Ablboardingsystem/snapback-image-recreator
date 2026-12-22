@@ -80,6 +80,8 @@ describe("Owner & Renter Email Notification Templates and Settings", () => {
     expect(schedFn).toContain("renter_due_reminder");
     expect(schedFn).toContain('existingBill.status === "paid"');
     expect(schedFn).toContain("addMonthsClamped");
+    expect(schedFn).toContain("dueInMonth > today");
+    expect(schedFn).toContain("renterEmailsFailed");
     expect(schedFn).not.toContain("recipientEmail:");
   });
 

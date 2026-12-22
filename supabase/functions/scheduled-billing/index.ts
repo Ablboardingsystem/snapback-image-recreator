@@ -320,6 +320,7 @@ Deno.serve(async (req) => {
     let ownerEmailSent = 0;
     let renterEmailsSent = 0;
     let renterEmailsSkipped = 0;
+    let renterEmailsFailed = 0;
 
     if (ownerSummaryEnabled || renterReminderEnabled) {
       const currentYm = today.slice(0, 7);
@@ -416,10 +417,11 @@ Deno.serve(async (req) => {
           const renter = a.renters as { id?: string; full_name?: string; email?: string; status?: string } | null;
           const room = a.rooms as { room_number?: string; monthly_rate?: number } | null;
           if (!renter || renter.status !== "active") continue;
-          if (!isDueOnDate(a.start_date, today)) continue;
+          const dueInMonth = anniversaryInMonth(a.start_date, currentYm);
+          if (!dueInMonth || dueInMonth > today) continue;
 
           const existingBill = billByRenterPeriod.get(`${a.renter_id}::${currentPeriodKey}`);
-          if (existingBill && (existingBill.status === "paid" || Number(existingBill.balance ?? 0) <= 0)) {
+          if (existingBill && (existingBill.status === "paid" || existingBill.status === "void" || Number(existingBill.balance ?? 0) <= 0)) {
             continue;
           }
 
@@ -439,7 +441,7 @@ Deno.serve(async (req) => {
             renterName: renter.full_name ?? "Renter",
             roomNumber: room?.room_number ?? "—",
             billingPeriod: currentPeriodKey,
-            dueDate: formatShortDate(today),
+            dueDate: formatShortDate(dueInMonth),
             monthlyRent,
             electricityCharge: elec,
             waterCharge: water,
@@ -451,6 +453,7 @@ Deno.serve(async (req) => {
           });
           if (res.ok) renterEmailsSent++;
           else if (res.skipped) renterEmailsSkipped++;
+          else renterEmailsFailed++;
         }
       }
     }
@@ -464,6 +467,7 @@ Deno.serve(async (req) => {
       ownerEmailSent,
       renterEmailsSent,
       renterEmailsSkipped,
+      renterEmailsFailed,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

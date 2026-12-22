@@ -500,6 +500,14 @@ Deno.serve(async (req) => {
       }
       targetEmail = renterRow.email?.trim() ?? "";
       authoritativeRenterName = renterRow.full_name?.trim() || authoritativeRenterName;
+    } else if (payload.notificationType === "renter_test_email" && payload.renterId) {
+      const { data: renterRow } = await admin
+        .from("renters")
+        .select("email, full_name")
+        .eq("id", payload.renterId)
+        .maybeSingle();
+      targetEmail = renterRow?.email?.trim() || payload.recipientEmail?.trim() || "";
+      authoritativeRenterName = renterRow?.full_name?.trim() || authoritativeRenterName;
     } else if (payload.recipientEmail?.trim()) {
       targetEmail = payload.recipientEmail.trim();
     } else {

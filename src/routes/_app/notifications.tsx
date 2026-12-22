@@ -81,9 +81,10 @@ function NotificationsPage() {
       if (error) throw error;
       const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       const list = data ?? [];
-      const validCount = list.filter((r) => emailRe.test((r.email ?? "").trim())).length;
+      const validRenters = list.filter((r) => emailRe.test((r.email ?? "").trim()));
+      const validCount = validRenters.length;
       const missingCount = list.length - validCount;
-      return { total: list.length, validCount, missingCount };
+      return { total: list.length, validCount, missingCount, validRenters };
     },
   });
 
@@ -226,12 +227,16 @@ function NotificationsPage() {
         const msgCheck = validateEmailTemplate(renterEmailMessage, TEMPLATE_PLACEHOLDERS, "Renter Email Message");
         if (!msgCheck.valid) throw new Error(msgCheck.error);
 
-        const target = testRenterEmail.trim() || ownerEmail.trim();
+        const firstValidRenter = activeRentersEmailQuery.data?.validRenters[0];
+        const targetOverride = testRenterEmail.trim();
+        const useRenterFromDb = !targetOverride && firstValidRenter;
+        const target = targetOverride || firstValidRenter?.email?.trim() || ownerEmail.trim();
         const res = await invokeOwnerNotification({
           channel: "email",
           notificationType: "renter_test_email",
+          ...(useRenterFromDb ? { renterId: firstValidRenter.id } : {}),
           ...(target ? { recipientEmail: target } : {}),
-          renterName: "Juan Dela Cruz",
+          renterName: useRenterFromDb ? firstValidRenter.full_name : "Juan Dela Cruz",
           roomNumber: "100",
           billingPeriod: "December 21 – January 20",
           dueDate: "Dec 21, 2026",

@@ -11,6 +11,36 @@ function manilaToday(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
 }
 
+function addMonthsClamped(anchorIsoDate: string, monthsToAdd: number): string {
+  const [year = 0, month = 1, day = 1] = anchorIsoDate.split("-").map(Number);
+  const zeroBasedMonth = month - 1 + monthsToAdd;
+  const targetYear = year + Math.floor(zeroBasedMonth / 12);
+  const targetMonth = ((zeroBasedMonth % 12) + 12) % 12 + 1;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  const clampedDay = Math.min(day, maxDay);
+  return `${String(targetYear).padStart(4, "0")}-${String(targetMonth).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+function isDueOnDate(moveInIsoDate: string, targetIsoDate: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(moveInIsoDate) || targetIsoDate < moveInIsoDate) return false;
+  for (let m = 1; m <= 240; m++) {
+    const candidate = addMonthsClamped(moveInIsoDate, m);
+    if (candidate === targetIsoDate) return true;
+    if (candidate > targetIsoDate) return false;
+  }
+  return false;
+}
+
+function anniversaryInMonth(moveInIsoDate: string, yyyyMm: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(moveInIsoDate)) return null;
+  for (let m = 1; m <= 240; m++) {
+    const candidate = addMonthsClamped(moveInIsoDate, m);
+    if (candidate.startsWith(yyyyMm)) return candidate;
+    if (candidate.slice(0, 7) > yyyyMm) return null;
+  }
+  return null;
+}
+
 function normalizePhMobile(input: string): string {
   const digits = input.replace(/[^\d+]/g, "");
   if (/^\+639\d{9}$/.test(digits)) return digits;
@@ -271,12 +301,170 @@ Deno.serve(async (req) => {
       },
     });
 
+    // 4. Automated Resend Emails (Owner Monthly Summary + Individual Renter Due Reminders)
+    const { data: emailPrefsLog } = await admin
+      .from("audit_logs")
+      .select("new_data")
+      .eq("entity_type", "notification_preferences")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const emailPrefs = (emailPrefsLog?.new_data ?? {}) as {
+      ownerSummaryEnabled?: boolean;
+      renterReminderEnabled?: boolean;
+    };
+    const ownerSummaryEnabled = Boolean(emailPrefs.ownerSummaryEnabled);
+    const renterReminderEnabled = Boolean(emailPrefs.renterReminderEnabled);
+
+    let ownerEmailSent = 0;
+    let renterEmailsSent = 0;
+    let renterEmailsSkipped = 0;
+
+    if (ownerSummaryEnabled || renterReminderEnabled) {
+      const currentYm = today.slice(0, 7);
+      const currentPeriodKey = `${currentYm}-01`;
+      const monthLabel = new Intl.DateTimeFormat("en-PH", {
+        month: "long",
+        year: "numeric",
+        timeZone: "Asia/Manila",
+      }).format(new Date());
+
+      const [{ data: activeAssignments }, { data: periodBills }] = await Promise.all([
+        admin
+          .from("room_assignments")
+          .select("id, renter_id, room_id, monthly_rent, start_date, renters(id, full_name, email, status), rooms(id, room_number, monthly_rate)")
+          .eq("status", "active"),
+        admin
+          .from("billing_records")
+          .select("id, renter_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, other_amount, total_amount, amount_paid, balance, status")
+          .neq("status", "void"),
+      ]);
+
+      const billByRenterPeriod = new Map<string, (typeof periodBills extends (infer T)[] | null ? T : never)>();
+      for (const b of periodBills ?? []) {
+        billByRenterPeriod.set(`${b.renter_id}::${b.billing_period}`, b);
+      }
+
+      const invokeEmail = async (body: Record<string, unknown>) => {
+        const res = await fetch(`${supabaseUrl}/functions/v1/send-owner-notification`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cronSecret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        return (await res.json().catch(() => ({}))) as { ok?: boolean; skipped?: boolean };
+      };
+
+      if (ownerSummaryEnabled) {
+        const summaryRows: Array<Record<string, unknown>> = [];
+        let unpaidCount = 0;
+        let partialCount = 0;
+
+        for (const a of activeAssignments ?? []) {
+          const renter = a.renters as { id?: string; full_name?: string; status?: string } | null;
+          const room = a.rooms as { room_number?: string; monthly_rate?: number } | null;
+          if (!renter || renter.status !== "active") continue;
+          const dueInMonth = anniversaryInMonth(a.start_date, currentYm);
+          if (!dueInMonth) continue;
+
+          const existingBill = billByRenterPeriod.get(`${a.renter_id}::${currentPeriodKey}`);
+          if (existingBill?.status === "unpaid" || existingBill?.status === "overdue") unpaidCount++;
+          if (existingBill?.status === "partial") partialCount++;
+
+          const monthlyRent = existingBill ? Number(existingBill.rent_amount) : Number(a.monthly_rent || room?.monthly_rate || 0);
+          const elec = existingBill ? Number(existingBill.electricity_amount) : 0;
+          const water = existingBill ? Number(existingBill.water_amount) : 0;
+          const other = existingBill ? Number(existingBill.other_amount) : 0;
+          const totalDue = existingBill ? Number(existingBill.total_amount) : monthlyRent + elec + water + other;
+          const amountPaid = existingBill ? Number(existingBill.amount_paid) : 0;
+          const outstanding = existingBill ? Math.max(0, Number(existingBill.balance ?? totalDue - amountPaid)) : totalDue;
+
+          summaryRows.push({
+            renterName: renter.full_name ?? "Renter",
+            roomNumber: room?.room_number ?? "—",
+            dueDate: formatShortDate(dueInMonth),
+            monthlyRent,
+            electricityCharge: elec,
+            waterCharge: water,
+            otherCharges: other,
+            totalDue,
+            amountPaid,
+            outstandingBalance: outstanding,
+            invoiceStatus: existingBill ? existingBill.status : "pending_bill",
+          });
+        }
+
+        if (summaryRows.length > 0) {
+          const res = await invokeEmail({
+            channel: "email",
+            notificationType: "owner_monthly_summary",
+            billingPeriod: currentPeriodKey,
+            billingMonth: monthLabel,
+            summaryRows,
+            unpaidInvoiceCount: unpaidCount,
+            partialInvoiceCount: partialCount,
+          });
+          if (res.ok) ownerEmailSent++;
+        }
+      }
+
+      if (renterReminderEnabled) {
+        for (const a of activeAssignments ?? []) {
+          const renter = a.renters as { id?: string; full_name?: string; email?: string; status?: string } | null;
+          const room = a.rooms as { room_number?: string; monthly_rate?: number } | null;
+          if (!renter || renter.status !== "active") continue;
+          if (!isDueOnDate(a.start_date, today)) continue;
+
+          const existingBill = billByRenterPeriod.get(`${a.renter_id}::${currentPeriodKey}`);
+          if (existingBill && (existingBill.status === "paid" || Number(existingBill.balance ?? 0) <= 0)) {
+            continue;
+          }
+
+          const monthlyRent = existingBill ? Number(existingBill.rent_amount) : Number(a.monthly_rent || room?.monthly_rate || 0);
+          const elec = existingBill ? Number(existingBill.electricity_amount) : 0;
+          const water = existingBill ? Number(existingBill.water_amount) : 0;
+          const other = existingBill ? Number(existingBill.other_amount) : 0;
+          const totalDue = existingBill ? Number(existingBill.total_amount) : monthlyRent + elec + water + other;
+          const amountPaid = existingBill ? Number(existingBill.amount_paid) : 0;
+          const outstanding = existingBill ? Math.max(0, Number(existingBill.balance ?? totalDue - amountPaid)) : totalDue;
+
+          const res = await invokeEmail({
+            channel: "email",
+            notificationType: "renter_due_reminder",
+            renterId: a.renter_id,
+            billingRecordId: existingBill?.id ?? null,
+            recipientEmail: renter.email ?? "",
+            renterName: renter.full_name ?? "Renter",
+            roomNumber: room?.room_number ?? "—",
+            billingPeriod: currentPeriodKey,
+            dueDate: formatShortDate(today),
+            monthlyRent,
+            electricityCharge: elec,
+            waterCharge: water,
+            internetCharge: 0,
+            otherCharge: other,
+            totalAmountDue: totalDue,
+            amountPaid,
+            outstandingBalance: outstanding,
+          });
+          if (res.ok) renterEmailsSent++;
+          else if (res.skipped) renterEmailsSkipped++;
+        }
+      }
+    }
+
     return json(200, {
       ok: true,
       date: today,
       overdueUpdated: newlyOverdue?.length ?? 0,
       smsSent,
       smsFailed,
+      ownerEmailSent,
+      renterEmailsSent,
+      renterEmailsSkipped,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -50,6 +50,7 @@ export interface OwnerNotificationRequest {
   amountPaid?: number;
   outstandingBalance?: number;
   customMessage?: string;
+  recipientEmail?: string;
 }
 
 export function buildSmsSummary(params: {
@@ -62,16 +63,49 @@ export function buildSmsSummary(params: {
   return `${params.boardingHouseName}: ${params.renterName}, Rm ${params.roomNumber}, Due ${params.dueDate}, Total PHP ${params.totalAmountPayable.toFixed(2)}.`;
 }
 
-export async function invokeOwnerNotification(payload: OwnerNotificationRequest): Promise<{ ok: boolean; error?: string }> {
+export interface OwnerNotificationResult {
+  ok: boolean;
+  id?: string;
+  to?: string;
+  from?: string;
+  error?: string;
+}
+
+export async function invokeOwnerNotification(payload: OwnerNotificationRequest): Promise<OwnerNotificationResult> {
   const { data, error } = await supabase.functions.invoke("send-owner-notification", {
     body: payload,
   });
   if (error) {
-    return { ok: false, error: error.message };
+    let detailedMessage = error.message;
+    const context = (error as { context?: Response }).context;
+    if (context && typeof context.text === "function") {
+      try {
+        const raw = await context.text();
+        const body = JSON.parse(raw) as { error?: unknown; details?: unknown; message?: unknown };
+        if (typeof body.error === "string" && body.error) {
+          detailedMessage = body.error;
+        } else if (typeof body.message === "string" && body.message) {
+          detailedMessage = body.message;
+        } else if (typeof body.details === "string" && body.details) {
+          detailedMessage = body.details;
+        }
+      } catch {
+        // Keep original Supabase error message when response body is not JSON.
+      }
+    }
+    return { ok: false, error: detailedMessage };
   }
-  const parsed = data as { ok?: boolean; error?: string } | null;
-  if (parsed && parsed.ok === false) {
-    return { ok: false, error: parsed.error ?? "Notification failed" };
+  const parsed = data as { ok?: boolean; id?: string; to?: string; from?: string; error?: string; details?: string } | null;
+  if (!parsed || parsed.ok !== true) {
+    return { ok: false, error: parsed?.error ?? parsed?.details ?? "Notification failed" };
   }
-  return { ok: true };
+  if (payload.channel === "email" && payload.notificationType === "test" && !parsed.id) {
+    return { ok: false, error: "Resend did not return an accepted email ID." };
+  }
+  return {
+    ok: true,
+    ...(parsed.id ? { id: parsed.id } : {}),
+    ...(parsed.to ? { to: parsed.to } : {}),
+    ...(parsed.from ? { from: parsed.from } : {}),
+  };
 }

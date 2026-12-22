@@ -33,6 +33,7 @@ interface NotificationPayload {
   amountPaid?: number;
   outstandingBalance?: number;
   customMessage?: string;
+  recipientEmail?: string;
 }
 
 function json(status: number, body: unknown) {
@@ -136,10 +137,19 @@ Deno.serve(async (req) => {
   const subject = `[${bhName}] ${payload.notificationType.replace(/_/g, " ").toUpperCase()}`;
 
   if (payload.channel === "email") {
-    const resendKey = Deno.env.get("RESEND_API_KEY") ?? "";
-    const fromEmail = Deno.env.get("RESEND_FROM_EMAIL") ?? "onboarding@resend.dev";
-    if (!resendKey || !ownerEmail) {
-      const errMsg = !resendKey ? "RESEND_API_KEY secret is not configured." : "Owner email is not configured.";
+    const resendKey = (Deno.env.get("RESEND_API_KEY") ?? "").trim();
+    const fromEmail = (Deno.env.get("RESEND_FROM_EMAIL") ?? "").trim() || "onboarding@resend.dev";
+    const targetEmail =
+      payload.notificationType === "test" && payload.recipientEmail?.trim()
+        ? payload.recipientEmail.trim()
+        : ownerEmail;
+
+    if (!resendKey || !targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      const errMsg = !resendKey
+        ? "RESEND_API_KEY secret is not configured in Lovable Cloud."
+        : !targetEmail
+          ? "Owner email / test recipient email is not configured."
+          : `Invalid recipient email address: ${targetEmail}`;
       await admin.from("notification_logs").insert({
         renter_id: payload.renterId ?? null,
         billing_record_id: payload.billingRecordId ?? null,
@@ -172,24 +182,53 @@ Deno.serve(async (req) => {
       fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: fromEmail, to: [ownerEmail], subject, html: emailHtml }),
+        body: JSON.stringify({ from: fromEmail, to: [targetEmail], subject, html: emailHtml }),
       }),
     );
 
-    const ok = res.ok;
     const bodyText = await res.text();
+    let parsedResend: { id?: unknown; message?: unknown; error?: unknown } | null = null;
+    try {
+      parsedResend = JSON.parse(bodyText) as { id?: unknown; message?: unknown; error?: unknown };
+    } catch {
+      parsedResend = null;
+    }
+
+    const resendId = typeof parsedResend?.id === "string" && parsedResend.id.length > 0 ? parsedResend.id : null;
+    const accepted = res.ok && resendId !== null;
+    const resendError =
+      (typeof parsedResend?.message === "string" && parsedResend.message) ||
+      (typeof parsedResend?.error === "string" && parsedResend.error) ||
+      bodyText ||
+      `Resend API returned HTTP ${res.status}`;
+
     await admin.from("notification_logs").insert({
       renter_id: payload.renterId ?? null,
       billing_record_id: payload.billingRecordId ?? null,
       channel: "email",
       notification_type: payload.notificationType,
       subject,
-      message: ok ? `Email sent to ${ownerEmail}` : bodyText,
-      status: ok ? "sent" : "failed",
-      sent_at: ok ? new Date().toISOString() : null,
-      error: ok ? null : bodyText,
+      message: accepted ? `Email accepted by Resend for ${targetEmail} (id: ${resendId})` : resendError,
+      status: accepted ? "sent" : "failed",
+      sent_at: accepted ? new Date().toISOString() : null,
+      error: accepted ? null : resendError,
     });
-    return json(ok ? 200 : 502, { ok, details: bodyText });
+
+    if (!accepted) {
+      return json(res.status >= 400 && res.status < 600 ? res.status : 502, {
+        ok: false,
+        error: resendError,
+        details: bodyText,
+      });
+    }
+
+    return json(200, {
+      ok: true,
+      id: resendId,
+      to: targetEmail,
+      from: fromEmail,
+      details: bodyText,
+    });
   }
 
   // SMS via Semaphore Philippines API -> Always sent to OWNER'S mobile number

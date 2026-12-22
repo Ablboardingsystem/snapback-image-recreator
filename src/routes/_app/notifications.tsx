@@ -34,6 +34,7 @@ function NotificationsPage() {
   const [overdueEnabled, setOverdueEnabled] = useState(true);
   const [channelFilter, setChannelFilter] = useState<"all" | "email" | "sms" | "in_app">("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "sent" | "failed" | "pending">("all");
+  const [emailTestResult, setEmailTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const settingsQuery = useQuery({
     queryKey: ["system-settings"],
@@ -127,9 +128,12 @@ function NotificationsPage() {
 
   const testChannelMutation = useMutation({
     mutationFn: async (channel: "email" | "sms") => {
+      if (channel === "email") setEmailTestResult(null);
+      const trimmedEmail = ownerEmail.trim();
       const res = await invokeOwnerNotification({
         channel,
         notificationType: "test",
+        ...(channel === "email" && trimmedEmail ? { recipientEmail: trimmedEmail } : {}),
         renterName: "Test Renter",
         roomNumber: "101",
         billingPeriod: "2026-12-01",
@@ -143,13 +147,22 @@ function NotificationsPage() {
         customMessage: `Test ${channel.toUpperCase()} notification from ABL Boarding House.`,
       });
       if (!res.ok) throw new Error(res.error ?? `Test ${channel} failed`);
-      return channel;
+      return { channel, res };
     },
-    onSuccess: (channel) => {
-      toast.success(`Test ${channel.toUpperCase()} sent successfully`);
+    onSuccess: ({ channel, res }) => {
+      if (channel === "email") {
+        const summary = `Test email accepted by Resend${res.to ? ` for ${res.to}` : ""}${res.id ? ` (ID: ${res.id})` : ""}.`;
+        setEmailTestResult({ ok: true, message: summary });
+        toast.success(summary);
+      } else {
+        toast.success("Test SMS sent successfully");
+      }
       void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
     },
-    onError: (err: Error) => {
+    onError: (err: Error, channel) => {
+      if (channel === "email") {
+        setEmailTestResult({ ok: false, message: err.message });
+      }
       toast.error(err.message);
       void queryClient.invalidateQueries({ queryKey: ["notifications-list"] });
     },
@@ -306,7 +319,8 @@ function NotificationsPage() {
                   disabled={testChannelMutation.isPending}
                   onClick={() => testChannelMutation.mutate("email")}
                 >
-                  <Send className="mr-1.5 size-4" /> Test Email
+                  <Send className="mr-1.5 size-4" />
+                  {testChannelMutation.isPending && testChannelMutation.variables === "email" ? "Sending Test..." : "Test Email"}
                 </Button>
                 <Button
                   type="button"
@@ -333,6 +347,18 @@ function NotificationsPage() {
                 {savePrefsMutation.isPending ? "Saving..." : "Save Preferences"}
               </Button>
             </div>
+            {emailTestResult ? (
+              <div
+                role={emailTestResult.ok ? "status" : "alert"}
+                className={`rounded-lg border px-3 py-2 text-xs ${
+                  emailTestResult.ok
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border-destructive/30 bg-destructive/10 text-destructive"
+                }`}
+              >
+                {emailTestResult.message}
+              </div>
+            ) : null}
           </form>
         </CardContent>
       </Card>

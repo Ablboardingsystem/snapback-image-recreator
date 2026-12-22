@@ -22,7 +22,7 @@ export interface OwnerDueAlertCandidateInput {
   roomMonthlyRate: number;
   today: string;
   existingBill: OwnerDueAlertBillSnapshot | null;
-  alreadySentPeriods: Set<string>;
+  alreadySentEvents: Set<string>;
 }
 
 export type OwnerDueAlertSkipReason =
@@ -65,7 +65,8 @@ export function evaluateOwnerDueAlertCandidate(input: OwnerDueAlertCandidateInpu
   }
 
   const billingPeriodKey = `${input.today.slice(0, 7)}-01`;
-  if (input.alreadySentPeriods.has(billingPeriodKey)) {
+  const dueEventKey = `${billingPeriodKey}::${input.today}`;
+  if (input.alreadySentEvents.has(dueEventKey)) {
     return { eligible: false, reason: "duplicate_period" };
   }
 

@@ -45,6 +45,7 @@ interface NotificationPayload {
   billingPeriod?: string;
   billingMonth?: string;
   dueDate?: string;
+  dueDateKey?: string;
   monthlyRent?: number;
   electricityKwh?: number;
   electricityCharge?: number;
@@ -497,34 +498,41 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Additional period-level deduplication for renter_due_reminder & owner_monthly_summary
+  // Additional period + due-event deduplication for renter_due_reminder, owner_due_collection_alert & owner_monthly_summary
+  const dueEventKey = (payload.dueDateKey ?? payload.dueDate ?? "").trim();
   if (payload.channel === "email" && !isTestType && payload.billingPeriod) {
     if (payload.notificationType === "renter_due_reminder" && payload.renterId) {
-      const { data: dupRenter } = await admin
+      let query = admin
         .from("notification_logs")
         .select("id")
         .eq("renter_id", payload.renterId)
         .eq("notification_type", "renter_due_reminder")
         .eq("channel", "email")
         .eq("status", "sent")
-        .ilike("message", `%[Period: ${payload.billingPeriod}]%`)
-        .limit(1);
+        .ilike("message", `%[Period: ${payload.billingPeriod}]%`);
+      if (dueEventKey) {
+        query = query.ilike("message", `%[Due: ${dueEventKey}]%`);
+      }
+      const { data: dupRenter } = await query.limit(1);
       if (dupRenter && dupRenter.length > 0) {
-        return json(200, { skipped: true, reason: `Duplicate renter reminder prevented for period ${payload.billingPeriod}` });
+        return json(200, { skipped: true, reason: `Duplicate renter reminder prevented for period ${payload.billingPeriod} (${dueEventKey || "same period"})` });
       }
     }
     if (payload.notificationType === "owner_due_collection_alert" && payload.renterId) {
-      const { data: dupOwnerAlert } = await admin
+      let query = admin
         .from("notification_logs")
         .select("id")
         .eq("renter_id", payload.renterId)
         .eq("notification_type", "owner_due_collection_alert")
         .eq("channel", "email")
         .eq("status", "sent")
-        .ilike("message", `%[Period: ${payload.billingPeriod}]%`)
-        .limit(1);
+        .ilike("message", `%[Period: ${payload.billingPeriod}]%`);
+      if (dueEventKey) {
+        query = query.ilike("message", `%[Due: ${dueEventKey}]%`);
+      }
+      const { data: dupOwnerAlert } = await query.limit(1);
       if (dupOwnerAlert && dupOwnerAlert.length > 0) {
-        return json(200, { skipped: true, reason: `Duplicate owner due alert prevented for period ${payload.billingPeriod}` });
+        return json(200, { skipped: true, reason: `Duplicate owner due alert prevented for period ${payload.billingPeriod} (${dueEventKey || "same period"})` });
       }
     }
     if (payload.notificationType === "owner_monthly_summary") {
@@ -780,11 +788,13 @@ Deno.serve(async (req) => {
       bodyText ||
       `Resend API returned HTTP ${res.status}`;
 
+    const dueTag = dueEventKey ? `[Due: ${dueEventKey}]` : "";
     const roleLabel = isRenterReminder ? "Renter" : "Owner";
     const metaParts = [
       `[${roleLabel}]`,
       `To: ${targetEmail}`,
       periodTag,
+      dueTag,
       resendId ? `Resend ID: ${resendId}` : "",
     ]
       .filter(Boolean)

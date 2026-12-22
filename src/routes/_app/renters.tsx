@@ -30,6 +30,7 @@ import {
   getNextDueDate,
   isValidIsoDate,
 } from "@/lib/billing-dates";
+import { reconcileRenterBillingOnMoveInChange } from "@/lib/billing-reconciliation";
 import type { InternetBillingType, WaterBillingMode } from "@/lib/billing-engine";
 import { formatPeso } from "@/lib/format";
 import {
@@ -222,6 +223,7 @@ function RentersPage() {
           }
         } else if (formRoomId) {
           if (activeAssign && activeAssign.room_id === formRoomId) {
+            const oldMoveInDate = activeAssign.start_date;
             const { error: updErr } = await supabase
               .from("room_assignments")
               .update({
@@ -231,6 +233,15 @@ function RentersPage() {
               })
               .eq("id", activeAssign.id);
             if (updErr) throw updErr;
+
+            if (oldMoveInDate !== formMoveInDate) {
+              await reconcileRenterBillingOnMoveInChange({
+                renterId: editing.id,
+                oldMoveInDate,
+                newMoveInDate: formMoveInDate,
+                today: todayManila(),
+              });
+            }
           } else {
             if (activeAssign) {
               const { error: endErr } = await supabase
@@ -310,6 +321,11 @@ function RentersPage() {
       void queryClient.invalidateQueries({ queryKey: ["renters-list"] });
       void queryClient.invalidateQueries({ queryKey: ["renter-billing-prefs"] });
       void queryClient.invalidateQueries({ queryKey: ["active-assignments-for-billing"] });
+      void queryClient.invalidateQueries({ queryKey: ["billing-records"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-bills-for-payments"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
       void queryClient.invalidateQueries({ queryKey: ["rooms-list"] });
     },
     onError: (err: Error) => {

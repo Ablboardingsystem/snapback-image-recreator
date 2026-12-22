@@ -16,7 +16,7 @@ describe("Owner Due-Date Collection Alert", () => {
     roomMonthlyRate: 3500,
     today: "2026-12-21",
     existingBill: null,
-    alreadySentPeriods: new Set<string>(),
+    alreadySentEvents: new Set<string>(),
   };
 
   it("matches exact monthly anniversary from move-in date including month-end clamping", () => {
@@ -135,12 +135,19 @@ describe("Owner Due-Date Collection Alert", () => {
     ).toEqual({ eligible: false, reason: "void_bill" });
   });
 
-  it("prevents duplicate alerts for the same renter and billing period", () => {
+  it("prevents duplicate alerts for the same renter, billing period, and due date, but allows newly corrected due events", () => {
     const dup = evaluateOwnerDueAlertCandidate({
       ...baseInput,
-      alreadySentPeriods: new Set(["2026-12-01"]),
+      alreadySentEvents: new Set(["2026-12-01::2026-12-21"]),
     });
     expect(dup).toEqual({ eligible: false, reason: "duplicate_period" });
+
+    // Old log for 2026-12-10 must NOT block a newly corrected due date 2026-12-21
+    const newDueEvent = evaluateOwnerDueAlertCandidate({
+      ...baseInput,
+      alreadySentEvents: new Set(["2026-12-01::2026-12-10"]),
+    });
+    expect(newDueEvent.eligible).toBe(true);
   });
 
   it("runs independently of renter reminder settings and stays off when disabled", () => {

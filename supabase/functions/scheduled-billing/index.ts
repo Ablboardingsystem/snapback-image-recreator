@@ -312,17 +312,21 @@ Deno.serve(async (req) => {
 
     const emailPrefs = (emailPrefsLog?.new_data ?? {}) as {
       ownerSummaryEnabled?: boolean;
+      ownerDueAlertEnabled?: boolean;
       renterReminderEnabled?: boolean;
     };
     const ownerSummaryEnabled = Boolean(emailPrefs.ownerSummaryEnabled);
+    const ownerDueAlertEnabled = Boolean(emailPrefs.ownerDueAlertEnabled);
     const renterReminderEnabled = Boolean(emailPrefs.renterReminderEnabled);
 
     let ownerEmailSent = 0;
+    let ownerDueAlertsSent = 0;
+    let ownerDueAlertsFailed = 0;
     let renterEmailsSent = 0;
     let renterEmailsSkipped = 0;
     let renterEmailsFailed = 0;
 
-    if (ownerSummaryEnabled || renterReminderEnabled) {
+    if (ownerSummaryEnabled || ownerDueAlertEnabled || renterReminderEnabled) {
       const currentYm = today.slice(0, 7);
       const currentPeriodKey = `${currentYm}-01`;
       const monthLabel = new Intl.DateTimeFormat("en-PH", {
@@ -412,6 +416,50 @@ Deno.serve(async (req) => {
         }
       }
 
+      if (ownerDueAlertEnabled) {
+        for (const a of activeAssignments ?? []) {
+          const renter = a.renters as { id?: string; full_name?: string; status?: string } | null;
+          const room = a.rooms as { room_number?: string; monthly_rate?: number } | null;
+          if (!renter || renter.status !== "active") continue;
+          if (!isDueOnDate(a.start_date, today)) continue;
+
+          const existingBill = billByRenterPeriod.get(`${a.renter_id}::${currentPeriodKey}`);
+          if (existingBill && (existingBill.status === "paid" || existingBill.status === "void")) {
+            continue;
+          }
+
+          const monthlyRent = existingBill ? Number(existingBill.rent_amount) : Number(a.monthly_rent || room?.monthly_rate || 0);
+          const elec = existingBill ? Number(existingBill.electricity_amount) : 0;
+          const water = existingBill ? Number(existingBill.water_amount) : 0;
+          const other = existingBill ? Number(existingBill.other_amount) : 0;
+          const totalDue = existingBill ? Number(existingBill.total_amount) : monthlyRent + elec + water + other;
+          const amountPaid = existingBill ? Number(existingBill.amount_paid) : 0;
+          const outstanding = existingBill ? Math.max(0, Number(existingBill.balance ?? totalDue - amountPaid)) : Math.max(0, totalDue);
+          if (outstanding <= 0) continue;
+
+          const res = await invokeEmail({
+            channel: "email",
+            notificationType: "owner_due_collection_alert",
+            renterId: a.renter_id,
+            billingRecordId: existingBill?.id ?? null,
+            renterName: renter.full_name ?? "Renter",
+            roomNumber: room?.room_number ?? "—",
+            moveInDate: formatShortDate(a.start_date),
+            billingPeriod: currentPeriodKey,
+            dueDate: formatShortDate(today),
+            monthlyRent,
+            electricityCharge: elec,
+            waterCharge: water,
+            otherCharge: other,
+            totalAmountDue: totalDue,
+            amountPaid,
+            outstandingBalance: outstanding,
+          });
+          if (res.ok) ownerDueAlertsSent++;
+          else if (!res.skipped) ownerDueAlertsFailed++;
+        }
+      }
+
       if (renterReminderEnabled) {
         for (const a of activeAssignments ?? []) {
           const renter = a.renters as { id?: string; full_name?: string; email?: string; status?: string } | null;
@@ -465,6 +513,8 @@ Deno.serve(async (req) => {
       smsSent,
       smsFailed,
       ownerEmailSent,
+      ownerDueAlertsSent,
+      ownerDueAlertsFailed,
       renterEmailsSent,
       renterEmailsSkipped,
       renterEmailsFailed,

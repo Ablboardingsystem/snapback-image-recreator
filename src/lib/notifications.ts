@@ -89,6 +89,7 @@ export function isValidEmailAddress(email: string | null | undefined): boolean {
 export const notificationPrefsSchema = z.object({
   emailEnabled: z.boolean(),
   ownerSummaryEnabled: z.boolean(),
+  ownerDueAlertEnabled: z.boolean(),
   renterReminderEnabled: z.boolean(),
   smsEnabled: z.boolean(),
   ownerEmail: z.union([z.literal(""), z.email("Enter a valid owner email")]),
@@ -106,6 +107,7 @@ export type NotificationPreferences = z.infer<typeof notificationPrefsSchema>;
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   emailEnabled: false,
   ownerSummaryEnabled: false,
+  ownerDueAlertEnabled: false,
   renterReminderEnabled: false,
   smsEnabled: false,
   ownerEmail: "",
@@ -129,6 +131,7 @@ export interface OwnerNotificationRequest {
     | "outstanding_balance"
     | "monthly_collection_summary"
     | "owner_monthly_summary"
+    | "owner_due_collection_alert"
     | "renter_due_reminder"
     | "owner_test_email"
     | "renter_test_email"
@@ -139,6 +142,7 @@ export interface OwnerNotificationRequest {
   invoiceNumber?: string;
   renterName?: string;
   roomNumber?: string;
+  moveInDate?: string;
   billingPeriod?: string;
   billingMonth?: string;
   dueDate?: string;

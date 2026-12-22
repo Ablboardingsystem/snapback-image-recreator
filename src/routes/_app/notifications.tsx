@@ -32,6 +32,7 @@ function NotificationsPage() {
 
   const [emailEnabled, setEmailEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.emailEnabled);
   const [ownerSummaryEnabled, setOwnerSummaryEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.ownerSummaryEnabled);
+  const [ownerDueAlertEnabled, setOwnerDueAlertEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.ownerDueAlertEnabled);
   const [renterReminderEnabled, setRenterReminderEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.renterReminderEnabled);
   const [smsEnabled, setSmsEnabled] = useState(DEFAULT_NOTIFICATION_PREFS.smsEnabled);
   const [ownerEmail, setOwnerEmail] = useState("");
@@ -113,6 +114,7 @@ function NotificationsPage() {
     if (!p) return;
     if (typeof p.emailEnabled === "boolean") setEmailEnabled(p.emailEnabled);
     if (typeof p.ownerSummaryEnabled === "boolean") setOwnerSummaryEnabled(p.ownerSummaryEnabled);
+    if (typeof p.ownerDueAlertEnabled === "boolean") setOwnerDueAlertEnabled(p.ownerDueAlertEnabled);
     if (typeof p.renterReminderEnabled === "boolean") setRenterReminderEnabled(p.renterReminderEnabled);
     if (typeof p.smsEnabled === "boolean") setSmsEnabled(p.smsEnabled);
     if (typeof p.advanceReminderDays === "number") setAdvanceDays(String(p.advanceReminderDays));
@@ -135,8 +137,9 @@ function NotificationsPage() {
       if (!renterMsgCheck.valid) throw new Error(renterMsgCheck.error);
 
       const parsed = notificationPrefsSchema.safeParse({
-        emailEnabled: ownerSummaryEnabled || renterReminderEnabled || emailEnabled,
+        emailEnabled: ownerSummaryEnabled || ownerDueAlertEnabled || renterReminderEnabled || emailEnabled,
         ownerSummaryEnabled,
+        ownerDueAlertEnabled,
         renterReminderEnabled,
         smsEnabled,
         ownerEmail,
@@ -404,7 +407,15 @@ function NotificationsPage() {
                 <Switch checked={ownerSummaryEnabled} onCheckedChange={setOwnerSummaryEnabled} />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="flex items-center justify-between rounded-lg border border-border p-3">
+                <div>
+                  <p className="text-sm font-medium">Enable Owner Due-Date Collection Alerts</p>
+                  <p className="text-xs text-muted-foreground">Send an individual collection alert to the owner on each renter&apos;s exact due date</p>
+                </div>
+                <Switch checked={ownerDueAlertEnabled} onCheckedChange={setOwnerDueAlertEnabled} />
+              </div>
+
+              <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="n-email">Owner Email Address</Label>
                 <Input
                   id="n-email"

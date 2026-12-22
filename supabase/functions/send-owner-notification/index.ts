@@ -30,6 +30,7 @@ interface NotificationPayload {
     | "outstanding_balance"
     | "monthly_collection_summary"
     | "owner_monthly_summary"
+    | "owner_due_collection_alert"
     | "renter_due_reminder"
     | "owner_test_email"
     | "renter_test_email"
@@ -40,6 +41,7 @@ interface NotificationPayload {
   invoiceNumber?: string;
   renterName?: string;
   roomNumber?: string;
+  moveInDate?: string;
   billingPeriod?: string;
   billingMonth?: string;
   dueDate?: string;
@@ -335,6 +337,80 @@ function buildRenterReminderHtml(params: {
   });
 }
 
+function buildOwnerDueAlertHtml(params: {
+  bhName: string;
+  renterName: string;
+  roomNumber: string;
+  moveInDate: string;
+  billingPeriod: string;
+  dueDate: string;
+  monthlyRent: number;
+  electricityCharge: number;
+  waterCharge: number;
+  otherCharge: number;
+  totalDue: number;
+  amountPaid: number;
+  outstandingBalance: number;
+}): string {
+  const chargeRows: Array<[string, string, boolean?]> = [
+    ["Monthly Room Rent", fmtPhp(params.monthlyRent)],
+    ["Electricity Charge", fmtPhp(params.electricityCharge)],
+    ["Water Charge", fmtPhp(params.waterCharge)],
+    ["Other Charges", fmtPhp(params.otherCharge)],
+    ["Total Amount Due", fmtPhp(params.totalDue), true],
+    ["Amount Paid", fmtPhp(params.amountPaid)],
+    ["Outstanding Balance", fmtPhp(params.outstandingBalance), true],
+  ];
+
+  const rowsHtml = chargeRows
+    .map(
+      ([label, val, bold]) => `<tr>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:${bold ? "#0f172a" : "#475569"};font-weight:${bold ? "700" : "500"};">${escapeHtml(label)}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:13px;color:${bold ? "#b91c1c" : "#0f172a"};font-weight:${bold ? "700" : "600"};text-align:right;">${escapeHtml(val)}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;color:#1e293b;font-size:14px;line-height:1.6;">
+      Good day, Owner!
+    </p>
+    <p style="margin:0 0 12px 0;color:#1e293b;font-size:14px;line-height:1.6;">
+      This is your due-date collection alert: <strong>${escapeHtml(params.renterName)}</strong> (Room ${escapeHtml(params.roomNumber)}) has reached their monthly billing due date today (<strong>${escapeHtml(params.dueDate)}</strong>) with an outstanding balance of <strong>${fmtPhp(params.outstandingBalance)}</strong>.
+    </p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+      <tr>
+        <td style="padding:14px 16px;font-size:13px;color:#334155;line-height:1.6;">
+          <div><strong>Renter:</strong> ${escapeHtml(params.renterName)}</div>
+          <div><strong>Room Number:</strong> ${escapeHtml(params.roomNumber)}</div>
+          <div><strong>Move-in Date:</strong> ${escapeHtml(params.moveInDate)}</div>
+          <div><strong>Due Date:</strong> ${escapeHtml(params.dueDate)}</div>
+          <div><strong>Billing Period:</strong> ${escapeHtml(params.billingPeriod)}</div>
+        </td>
+      </tr>
+    </table>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+      <thead>
+        <tr style="background-color:#0f172a;color:#ffffff;">
+          <th style="padding:10px 12px;text-align:left;font-size:11px;text-transform:uppercase;">Description</th>
+          <th style="padding:10px 12px;text-align:right;font-size:11px;text-transform:uppercase;">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+  `;
+
+  return wrapEmailLayout({
+    bhName: params.bhName,
+    badge: "Owner Due-Date Collection Alert",
+    title: `Collection Due Today — ${params.renterName}`,
+    bodyHtml,
+    footerNote: `Sent automatically to the owner by ${params.bhName} Management System (Asia/Manila).`,
+  });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json(405, { error: "Method not allowed" });
@@ -392,6 +468,7 @@ Deno.serve(async (req) => {
       payload.notificationType === "upcoming_due" ||
       payload.notificationType === "overdue_billing" ||
       payload.notificationType === "outstanding_balance" ||
+      payload.notificationType === "owner_due_collection_alert" ||
       payload.notificationType === "renter_due_reminder"
     ) {
       const { data: billStatusRow } = await admin
@@ -436,6 +513,20 @@ Deno.serve(async (req) => {
         return json(200, { skipped: true, reason: `Duplicate renter reminder prevented for period ${payload.billingPeriod}` });
       }
     }
+    if (payload.notificationType === "owner_due_collection_alert" && payload.renterId) {
+      const { data: dupOwnerAlert } = await admin
+        .from("notification_logs")
+        .select("id")
+        .eq("renter_id", payload.renterId)
+        .eq("notification_type", "owner_due_collection_alert")
+        .eq("channel", "email")
+        .eq("status", "sent")
+        .ilike("message", `%[Period: ${payload.billingPeriod}]%`)
+        .limit(1);
+      if (dupOwnerAlert && dupOwnerAlert.length > 0) {
+        return json(200, { skipped: true, reason: `Duplicate owner due alert prevented for period ${payload.billingPeriod}` });
+      }
+    }
     if (payload.notificationType === "owner_monthly_summary") {
       const { data: dupOwner } = await admin
         .from("notification_logs")
@@ -459,6 +550,7 @@ Deno.serve(async (req) => {
       payload.notificationType === "renter_due_reminder" || payload.notificationType === "renter_test_email";
     const isOwnerSummary =
       payload.notificationType === "owner_monthly_summary" || payload.notificationType === "owner_test_email";
+    const isOwnerDueAlert = payload.notificationType === "owner_due_collection_alert";
 
     let targetEmail = "";
     let authoritativeRenterName = payload.renterName ?? "Valued Renter";
@@ -543,6 +635,36 @@ Deno.serve(async (req) => {
         unpaidCount: payload.unpaidInvoiceCount ?? 0,
         partialCount: payload.partialInvoiceCount ?? 0,
         isTest: payload.notificationType === "owner_test_email",
+      });
+    } else if (isOwnerDueAlert) {
+      const renterName = payload.renterName ?? "Renter";
+      const roomNumber = payload.roomNumber ?? "—";
+      const moveInDate = payload.moveInDate ?? "—";
+      const billingPeriod = payload.billingPeriod ?? "Current Cycle";
+      const dueDate = payload.dueDate ?? "Today";
+      const monthlyRent = Number(payload.monthlyRent ?? 0);
+      const electricityCharge = Number(payload.electricityCharge ?? 0);
+      const waterCharge = Number(payload.waterCharge ?? 0);
+      const otherCharge = Number(payload.otherCharge ?? 0);
+      const totalDue = Number(payload.totalAmountDue ?? monthlyRent + electricityCharge + waterCharge + otherCharge);
+      const amountPaid = Number(payload.amountPaid ?? 0);
+      const outstandingBalance = Number(payload.outstandingBalance ?? Math.max(0, totalDue - amountPaid));
+
+      subject = `[${bhName}] Collection Due Today — ${renterName} (Room ${roomNumber})`;
+      emailHtml = buildOwnerDueAlertHtml({
+        bhName,
+        renterName,
+        roomNumber,
+        moveInDate,
+        billingPeriod,
+        dueDate,
+        monthlyRent,
+        electricityCharge,
+        waterCharge,
+        otherCharge,
+        totalDue,
+        amountPaid,
+        outstandingBalance,
       });
     } else if (isRenterReminder) {
       const renterName = authoritativeRenterName;

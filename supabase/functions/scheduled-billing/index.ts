@@ -335,7 +335,7 @@ Deno.serve(async (req) => {
         timeZone: "Asia/Manila",
       }).format(new Date());
 
-      const [{ data: activeAssignments }, { data: periodBills }] = await Promise.all([
+      const [{ data: activeAssignments }, { data: periodBills }, { data: dismissalLogs }] = await Promise.all([
         admin
           .from("room_assignments")
           .select("id, renter_id, room_id, monthly_rent, start_date, renters(id, full_name, email, status), rooms(id, room_number, monthly_rate)")
@@ -344,7 +344,27 @@ Deno.serve(async (req) => {
           .from("billing_records")
           .select("id, renter_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, other_amount, total_amount, amount_paid, balance, status")
           .neq("status", "void"),
+        admin
+          .from("audit_logs")
+          .select("entity_id, action, new_data, created_at")
+          .eq("entity_type", "billing_dismissal")
+          .order("created_at", { ascending: false }),
       ]);
+
+      const dismissedKeys = new Set<string>();
+      const seenDismissal = new Set<string>();
+      for (const row of dismissalLogs ?? []) {
+        const raw = (row.new_data ?? {}) as { renterId?: string; billingPeriod?: string; active?: boolean };
+        const rId = raw.renterId || row.entity_id || "";
+        const period = raw.billingPeriod || "";
+        if (!rId || !period) continue;
+        const k = `${rId}::${period}`;
+        if (seenDismissal.has(k)) continue;
+        seenDismissal.add(k);
+        if (row.action === "dismiss_pending_billing" && raw.active !== false) {
+          dismissedKeys.add(k);
+        }
+      }
 
       const billByRenterPeriod = new Map<string, (typeof periodBills extends (infer T)[] | null ? T : never)>();
       for (const b of periodBills ?? []) {
@@ -422,6 +442,7 @@ Deno.serve(async (req) => {
           const room = a.rooms as { room_number?: string; monthly_rate?: number } | null;
           if (!renter || renter.status !== "active") continue;
           if (!isDueOnDate(a.start_date, today)) continue;
+          if (dismissedKeys.has(`${a.renter_id}::${currentPeriodKey}`)) continue;
 
           const existingBill = billByRenterPeriod.get(`${a.renter_id}::${currentPeriodKey}`);
           if (existingBill && (existingBill.status === "paid" || existingBill.status === "void")) {
@@ -468,6 +489,7 @@ Deno.serve(async (req) => {
           if (!renter || renter.status !== "active") continue;
           const dueInMonth = anniversaryInMonth(a.start_date, currentYm);
           if (!dueInMonth || dueInMonth > today) continue;
+          if (dismissedKeys.has(`${a.renter_id}::${currentPeriodKey}`)) continue;
 
           const existingBill = billByRenterPeriod.get(`${a.renter_id}::${currentPeriodKey}`);
           if (existingBill && (existingBill.status === "paid" || existingBill.status === "void" || Number(existingBill.balance ?? 0) <= 0)) {

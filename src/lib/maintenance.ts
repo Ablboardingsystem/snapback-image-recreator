@@ -230,11 +230,24 @@ export async function deleteAllRecords(typedConfirmation: string): Promise<{ del
   if (!isResetConfirmationValid(typedConfirmation)) {
     throw new Error(`Type ${RESET_CONFIRMATION_PHRASE} exactly to continue.`);
   }
-  // Runs as one database transaction; the database re-checks the owner role and the phrase.
+  // Prefer atomic PostgreSQL RPC; fall back to owner-verified Edge Function if pg-safeupdate blocks RPC.
   const { data, error } = await supabase.rpc("reset_all_business_data", {
     p_confirmation: typedConfirmation,
   });
-  if (error) throw new Error(`Delete All Records failed. Nothing was deleted: ${error.message}`);
-  const result = (data ?? {}) as Record<string, unknown>;
-  return { deletedRecords: Number(result["deleted_records"] ?? 0) };
+  if (!error) {
+    const result = (data ?? {}) as Record<string, unknown>;
+    return { deletedRecords: Number(result["deleted_records"] ?? 0) };
+  }
+
+  if (error.message.includes("DELETE requires a WHERE clause")) {
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke("maintenance-reset", {
+      body: { confirmation: typedConfirmation },
+    });
+    if (!fnErr && fnData && (fnData as { ok?: boolean }).ok === true) {
+      const res = fnData as { deleted_records?: number };
+      return { deletedRecords: Number(res.deleted_records ?? 0) };
+    }
+  }
+
+  throw new Error(`Delete All Records failed. Nothing was deleted: ${error.message}`);
 }

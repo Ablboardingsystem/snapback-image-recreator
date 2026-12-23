@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Ban, Check, ChevronsUpDown, FileText, Plus, Search, Sparkles } from "lucide-react";
+import { AlertTriangle, Ban, Check, ChevronsUpDown, FileText, Plus, RotateCcw, Search, Sparkles, X } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
@@ -8,6 +8,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -21,6 +29,13 @@ import {
   getMissingBillingPeriodsForAssignment,
   getNextDueDate,
 } from "@/lib/billing-dates";
+import {
+  buildDismissalKey,
+  dismissPendingBilling,
+  fetchActiveBillingDismissals,
+  isBillingPeriodDismissed,
+  restorePendingBilling,
+} from "@/lib/billing-dismissals";
 import {
   computeElectricityReading,
   computeMonthlyBillBreakdown,
@@ -99,6 +114,16 @@ function BillingPage() {
   const [otherAmount, setOtherAmount] = useState("0");
   const [notes, setNotes] = useState("");
   const [prepared, setPrepared] = useState<PreparedBreakdown | null>(null);
+  const [removeCandidate, setRemoveCandidate] = useState<{
+    key: string;
+    renterId: string;
+    renterName: string;
+    roomId: string;
+    roomNumber: string;
+    billingPeriodKey: string;
+    dueDate: string;
+    periodLabel: string;
+  } | null>(null);
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue" | "void">("all");
@@ -144,9 +169,14 @@ function BillingPage() {
   const renterPrefsQuery = useQuery({ queryKey: ["renter-billing-prefs"], queryFn: fetchAllRenterPrefs });
   const roomWaterPrefsQuery = useQuery({ queryKey: ["room-water-prefs"], queryFn: fetchAllRoomWaterPrefs });
   const waterReadingsQuery = useQuery({ queryKey: ["water-meter-readings"], queryFn: fetchWaterMeterReadings });
+  const dismissalsQuery = useQuery({ queryKey: ["billing-dismissals"], queryFn: fetchActiveBillingDismissals });
 
   const renterPrefsMap = useMemo(() => renterPrefsQuery.data ?? {}, [renterPrefsQuery.data]);
   const roomWaterMap = roomWaterPrefsQuery.data ?? {};
+  const dismissedKeySet = useMemo(
+    () => new Set((dismissalsQuery.data ?? []).map((d) => buildDismissalKey(d.renterId, d.billingPeriod))),
+    [dismissalsQuery.data],
+  );
 
   const existingBillKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -175,7 +205,9 @@ function BillingPage() {
         if (k.startsWith(prefix)) existingForRenterRoom.add(k.slice(prefix.length));
       }
 
-      const missing = getMissingBillingPeriodsForAssignment(a.start_date, billingDate, existingForRenterRoom);
+      const missing = getMissingBillingPeriodsForAssignment(a.start_date, billingDate, existingForRenterRoom).filter(
+        (m) => !dismissedKeySet.has(buildDismissalKey(a.renter_id, m.billingPeriodKey)),
+      );
       if (missing.length > 0) {
         for (const m of missing) {
           items.push({
@@ -190,18 +222,20 @@ function BillingPage() {
       } else if (showAllActive) {
         const nextDue = getNextDueDate(a.start_date, billingDate);
         const period = getBillingPeriodForDueDate(nextDue);
-        items.push({
-          key: `${a.id}::${nextDue}`,
-          assignment: a,
-          dueDate: nextDue,
-          billingPeriodKey: period.billingPeriodKey,
-          periodLabel: period.periodLabel,
-          dueStatus: "upcoming",
-        });
+        if (!dismissedKeySet.has(buildDismissalKey(a.renter_id, period.billingPeriodKey))) {
+          items.push({
+            key: `${a.id}::${nextDue}`,
+            assignment: a,
+            dueDate: nextDue,
+            billingPeriodKey: period.billingPeriodKey,
+            periodLabel: period.periodLabel,
+            dueStatus: "upcoming",
+          });
+        }
       }
     }
     return items;
-  }, [assignmentsQuery.data, existingBillKeys, billingDate, showAllActive]);
+  }, [assignmentsQuery.data, existingBillKeys, dismissedKeySet, billingDate, showAllActive]);
 
   const selectedItem = useMemo(
     () => eligibleItems.find((i) => i.key === selectedAssignmentId) ?? null,
@@ -533,6 +567,9 @@ function BillingPage() {
       if (prepared.duplicateExists) {
         throw new Error("A bill already exists for this renter and billing period.");
       }
+      if (await isBillingPeriodDismissed(prepared.renterId, prepared.billingPeriodKey)) {
+        throw new Error("This renter is dismissed from billing for this period. Restore them first if you want to generate a bill.");
+      }
       if (!prepared.meterId) {
         throw new Error("Cannot create bill: no electricity meter is assigned to this room.");
       }
@@ -707,6 +744,10 @@ function BillingPage() {
       let created = 0;
       let skipped = 0;
       for (const item of eligibleItems) {
+        if (await isBillingPeriodDismissed(item.assignment.renter_id, item.billingPeriodKey)) {
+          skipped++;
+          continue;
+        }
         const prep = await prepareForAssignment(item.assignment, item.dueDate, 0);
         if (prep.duplicateExists) {
           skipped++;
@@ -806,6 +847,48 @@ function BillingPage() {
       void queryClient.invalidateQueries({ queryKey: ["dashboard-bills"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-active-assignments"] });
       void queryClient.invalidateQueries({ queryKey: ["unread-notifications-count"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const dismissMutation = useMutation({
+    mutationFn: async () => {
+      if (!removeCandidate) throw new Error("No renter selected for removal.");
+      return dismissPendingBilling({
+        renterId: removeCandidate.renterId,
+        billingPeriod: removeCandidate.billingPeriodKey,
+        dueDate: removeCandidate.dueDate,
+        roomId: removeCandidate.roomId,
+        renterName: removeCandidate.renterName,
+        roomNumber: removeCandidate.roomNumber,
+        periodLabel: removeCandidate.periodLabel,
+      });
+    },
+    onSuccess: (res) => {
+      if (removeCandidate) {
+        if (selectedAssignmentId === removeCandidate.key) {
+          setSelectedAssignmentId("");
+          setPrepared(null);
+        }
+        toast.success(
+          res.created
+            ? `${removeCandidate.renterName} removed from pending billing for ${removeCandidate.periodLabel}.`
+            : `${removeCandidate.renterName} is already dismissed for this period.`,
+        );
+      }
+      setRemoveCandidate(null);
+      void queryClient.invalidateQueries({ queryKey: ["billing-dismissals"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: (params: { renterId: string; billingPeriod: string }) => restorePendingBilling(params),
+    onSuccess: () => {
+      toast.success("Pending billing candidate restored");
+      void queryClient.invalidateQueries({ queryKey: ["billing-dismissals"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-rpc"] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -1062,17 +1145,39 @@ function BillingPage() {
                             </Badge>
                           </TableCell>
                           <TableCell className="text-right">
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={async () => {
-                                setSelectedAssignmentId(item.key);
-                                const res = await prepareForAssignment(a, item.dueDate, Number(otherAmount) || 0);
-                                setPrepared(res);
-                              }}
-                            >
-                              Prepare Billing
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={async () => {
+                                  setSelectedAssignmentId(item.key);
+                                  const res = await prepareForAssignment(a, item.dueDate, Number(otherAmount) || 0);
+                                  setPrepared(res);
+                                }}
+                              >
+                                Prepare Billing
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="text-destructive hover:text-destructive"
+                                onClick={() =>
+                                  setRemoveCandidate({
+                                    key: item.key,
+                                    renterId: a.renter_id,
+                                    renterName: rName,
+                                    roomId: a.room_id,
+                                    roomNumber: rmNum,
+                                    billingPeriodKey: item.billingPeriodKey,
+                                    dueDate: item.dueDate,
+                                    periodLabel: item.periodLabel,
+                                  })
+                                }
+                              >
+                                <X className="mr-1 size-3.5" /> Remove
+                              </Button>
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
@@ -1375,6 +1480,93 @@ function BillingPage() {
           </div>
         </CardContent>
       </Card>
+
+      {(dismissalsQuery.data ?? []).length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Dismissed Pending Bills ({(dismissalsQuery.data ?? []).length})</CardTitle>
+            <CardDescription>
+              Renters removed from pending billing for a specific period. Restore any entry to make it eligible again.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Renter</TableHead>
+                    <TableHead>Room</TableHead>
+                    <TableHead>Billing Period</TableHead>
+                    <TableHead>Dismissed By</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(dismissalsQuery.data ?? []).map((d) => (
+                    <TableRow key={buildDismissalKey(d.renterId, d.billingPeriod)}>
+                      <TableCell className="font-medium">{d.renterName}</TableCell>
+                      <TableCell>Room {d.roomNumber}</TableCell>
+                      <TableCell className="text-xs">{d.periodLabel}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {d.dismissedBy} &bull; {new Date(d.dismissedAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={restoreMutation.isPending}
+                          onClick={() => restoreMutation.mutate({ renterId: d.renterId, billingPeriod: d.billingPeriod })}
+                        >
+                          <RotateCcw className="mr-1.5 size-3.5" /> Restore
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Dialog open={Boolean(removeCandidate)} onOpenChange={(open) => !open && setRemoveCandidate(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove Renter from Pending Billing</DialogTitle>
+            <DialogDescription>
+              Remove this renter from the current billing preparation list? No billing record will be created for this
+              renter for the selected billing period.
+            </DialogDescription>
+          </DialogHeader>
+          {removeCandidate && (
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm space-y-1">
+              <p>
+                <strong>Renter:</strong> {removeCandidate.renterName} (Room {removeCandidate.roomNumber})
+              </p>
+              <p>
+                <strong>Billing Period:</strong> {removeCandidate.periodLabel} ({removeCandidate.billingPeriodKey})
+              </p>
+              <p className="text-xs text-muted-foreground">
+                The renter profile, room assignment, and existing payment history will remain untouched.
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setRemoveCandidate(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={dismissMutation.isPending}
+              onClick={() => dismissMutation.mutate()}
+            >
+              {dismissMutation.isPending ? "Removing..." : "Confirm Remove"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

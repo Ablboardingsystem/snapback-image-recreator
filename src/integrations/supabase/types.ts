@@ -23,6 +23,7 @@ export type Database = {
           id: string
           new_data: Json | null
           old_data: Json | null
+          organization_id: string | null
           user_id: string | null
         }
         ComputedFields: never
@@ -34,6 +35,7 @@ export type Database = {
           id?: string
           new_data?: Json | null
           old_data?: Json | null
+          organization_id?: string | null
           user_id?: string | null
         }
         Update: {
@@ -44,9 +46,18 @@ export type Database = {
           id?: string
           new_data?: Json | null
           old_data?: Json | null
+          organization_id?: string | null
           user_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "audit_logs_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       billing_items: {
         Row: {
@@ -57,6 +68,7 @@ export type Database = {
           id: string
           item_type: string
           meter_reading_id: string | null
+          organization_id: string | null
           quantity: number
           unit_price: number
           updated_at: string
@@ -70,6 +82,7 @@ export type Database = {
           id?: string
           item_type: string
           meter_reading_id?: string | null
+          organization_id?: string | null
           quantity?: number
           unit_price?: number
           updated_at?: string
@@ -82,6 +95,7 @@ export type Database = {
           id?: string
           item_type?: string
           meter_reading_id?: string | null
+          organization_id?: string | null
           quantity?: number
           unit_price?: number
           updated_at?: string
@@ -99,6 +113,13 @@ export type Database = {
             columns: ["meter_reading_id"]
             isOneToOne: false
             referencedRelation: "meter_readings"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "billing_items_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
         ]
@@ -123,6 +144,7 @@ export type Database = {
           meter_start: number | null
           month_number: number | null
           notes: string
+          organization_id: string | null
           other_amount: number
           period_end: string | null
           period_start: string | null
@@ -155,6 +177,7 @@ export type Database = {
           meter_start?: number | null
           month_number?: number | null
           notes?: string
+          organization_id?: string | null
           other_amount?: number
           period_end?: string | null
           period_start?: string | null
@@ -186,6 +209,7 @@ export type Database = {
           meter_start?: number | null
           month_number?: number | null
           notes?: string
+          organization_id?: string | null
           other_amount?: number
           period_end?: string | null
           period_start?: string | null
@@ -204,6 +228,13 @@ export type Database = {
             columns: ["assignment_id"]
             isOneToOne: false
             referencedRelation: "room_assignments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "billing_records_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
           {
@@ -229,6 +260,7 @@ export type Database = {
           is_active: boolean
           meter_number: string
           notes: string
+          organization_id: string | null
           room_id: string
           updated_at: string
         }
@@ -239,6 +271,7 @@ export type Database = {
           is_active?: boolean
           meter_number: string
           notes?: string
+          organization_id?: string | null
           room_id: string
           updated_at?: string
         }
@@ -248,15 +281,190 @@ export type Database = {
           is_active?: boolean
           meter_number?: string
           notes?: string
+          organization_id?: string | null
           room_id?: string
           updated_at?: string
         }
         Relationships: [
           {
+            foreignKeyName: "electricity_meters_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "electricity_meters_room_id_fkey"
             columns: ["room_id"]
             isOneToOne: true
             referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      license_activations: {
+        Row: {
+          attempted_email: string | null
+          created_at: string
+          error_message: string | null
+          id: string
+          license_id: string | null
+          metadata: NonNullable<Json>
+          organization_id: string | null
+          result: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempted_email?: string | null
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          license_id?: string | null
+          metadata?: NonNullable<Json>
+          organization_id?: string | null
+          result: string
+        }
+        Update: {
+          attempted_email?: string | null
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          license_id?: string | null
+          metadata?: NonNullable<Json>
+          organization_id?: string | null
+          result?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "license_activations_license_id_fkey"
+            columns: ["license_id"]
+            isOneToOne: false
+            referencedRelation: "licenses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "license_activations_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      license_audit_logs: {
+        Row: {
+          action: string
+          actor_user_id: string | null
+          created_at: string
+          details: NonNullable<Json>
+          id: string
+          license_id: string | null
+          organization_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          actor_user_id?: string | null
+          created_at?: string
+          details?: NonNullable<Json>
+          id?: string
+          license_id?: string | null
+          organization_id?: string | null
+        }
+        Update: {
+          action?: string
+          actor_user_id?: string | null
+          created_at?: string
+          details?: NonNullable<Json>
+          id?: string
+          license_id?: string | null
+          organization_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "license_audit_logs_license_id_fkey"
+            columns: ["license_id"]
+            isOneToOne: false
+            referencedRelation: "licenses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "license_audit_logs_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      licenses: {
+        Row: {
+          activated_at: string | null
+          boarding_house_name: string
+          created_at: string
+          customer_name: string
+          expires_at: string | null
+          id: string
+          issued_at: string
+          issued_by: string | null
+          license_key_hash: string
+          license_key_hint: string
+          license_signature: string
+          license_type: Database["public"]["Enums"]["license_type_enum"]
+          organization_id: string | null
+          registered_email: string
+          revoked_at: string | null
+          revoked_reason: string | null
+          status: Database["public"]["Enums"]["license_status_enum"]
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          activated_at?: string | null
+          boarding_house_name: string
+          created_at?: string
+          customer_name: string
+          expires_at?: string | null
+          id?: string
+          issued_at?: string
+          issued_by?: string | null
+          license_key_hash: string
+          license_key_hint: string
+          license_signature: string
+          license_type: Database["public"]["Enums"]["license_type_enum"]
+          organization_id?: string | null
+          registered_email: string
+          revoked_at?: string | null
+          revoked_reason?: string | null
+          status?: Database["public"]["Enums"]["license_status_enum"]
+          updated_at?: string
+        }
+        Update: {
+          activated_at?: string | null
+          boarding_house_name?: string
+          created_at?: string
+          customer_name?: string
+          expires_at?: string | null
+          id?: string
+          issued_at?: string
+          issued_by?: string | null
+          license_key_hash?: string
+          license_key_hint?: string
+          license_signature?: string
+          license_type?: Database["public"]["Enums"]["license_type_enum"]
+          organization_id?: string | null
+          registered_email?: string
+          revoked_at?: string | null
+          revoked_reason?: string | null
+          status?: Database["public"]["Enums"]["license_status_enum"]
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "licenses_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
         ]
@@ -271,6 +479,7 @@ export type Database = {
           id: string
           meter_id: string
           notes: string
+          organization_id: string | null
           previous_reading: number
           rate_per_kwh: number
           reading_date: string
@@ -286,6 +495,7 @@ export type Database = {
           id?: string
           meter_id: string
           notes?: string
+          organization_id?: string | null
           previous_reading: number
           rate_per_kwh: number
           reading_date: string
@@ -300,6 +510,7 @@ export type Database = {
           id?: string
           meter_id?: string
           notes?: string
+          organization_id?: string | null
           previous_reading?: number
           rate_per_kwh?: number
           reading_date?: string
@@ -311,6 +522,13 @@ export type Database = {
             columns: ["meter_id"]
             isOneToOne: false
             referencedRelation: "electricity_meters"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "meter_readings_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
         ]
@@ -325,6 +543,7 @@ export type Database = {
           is_read: boolean
           message: string
           notification_type: string
+          organization_id: string | null
           renter_id: string | null
           sent_at: string | null
           status: string
@@ -341,6 +560,7 @@ export type Database = {
           is_read?: boolean
           message?: string
           notification_type?: string
+          organization_id?: string | null
           renter_id?: string | null
           sent_at?: string | null
           status?: string
@@ -356,6 +576,7 @@ export type Database = {
           is_read?: boolean
           message?: string
           notification_type?: string
+          organization_id?: string | null
           renter_id?: string | null
           sent_at?: string | null
           status?: string
@@ -371,6 +592,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "notification_logs_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "notification_logs_renter_id_fkey"
             columns: ["renter_id"]
             isOneToOne: false
@@ -378,6 +606,91 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      organization_members: {
+        Row: {
+          created_at: string
+          id: string
+          organization_id: string
+          role: Database["public"]["Enums"]["org_member_role"]
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          organization_id: string
+          role?: Database["public"]["Enums"]["org_member_role"]
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          organization_id?: string
+          role?: Database["public"]["Enums"]["org_member_role"]
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "organization_members_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      organizations: {
+        Row: {
+          active_license_id: string | null
+          created_at: string
+          id: string
+          is_legacy_owner: boolean
+          name: string
+          owner_email: string
+          owner_user_id: string
+          payment_series_counter: number
+          payment_series_year: number
+          trial_created_at: string
+          trial_end_at: string | null
+          trial_start_at: string | null
+          trial_status: Database["public"]["Enums"]["trial_status_type"]
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          active_license_id?: string | null
+          created_at?: string
+          id?: string
+          is_legacy_owner?: boolean
+          name: string
+          owner_email?: string
+          owner_user_id: string
+          payment_series_counter?: number
+          payment_series_year?: number
+          trial_created_at?: string
+          trial_end_at?: string | null
+          trial_start_at?: string | null
+          trial_status?: Database["public"]["Enums"]["trial_status_type"]
+          updated_at?: string
+        }
+        Update: {
+          active_license_id?: string | null
+          created_at?: string
+          id?: string
+          is_legacy_owner?: boolean
+          name?: string
+          owner_email?: string
+          owner_user_id?: string
+          payment_series_counter?: number
+          payment_series_year?: number
+          trial_created_at?: string
+          trial_end_at?: string | null
+          trial_start_at?: string | null
+          trial_status?: Database["public"]["Enums"]["trial_status_type"]
+          updated_at?: string
+        }
+        Relationships: []
       }
       payments: {
         Row: {
@@ -387,7 +700,9 @@ export type Database = {
           id: string
           method: string
           notes: string
+          organization_id: string | null
           payment_date: string
+          payment_series: string | null
           received_by: string | null
           reference_number: string
           renter_id: string
@@ -401,7 +716,9 @@ export type Database = {
           id?: string
           method?: string
           notes?: string
+          organization_id?: string | null
           payment_date?: string
+          payment_series?: string | null
           received_by?: string | null
           reference_number?: string
           renter_id: string
@@ -414,7 +731,9 @@ export type Database = {
           id?: string
           method?: string
           notes?: string
+          organization_id?: string | null
           payment_date?: string
+          payment_series?: string | null
           received_by?: string | null
           reference_number?: string
           renter_id?: string
@@ -426,6 +745,13 @@ export type Database = {
             columns: ["billing_record_id"]
             isOneToOne: false
             referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payments_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
           {
@@ -444,6 +770,59 @@ export type Database = {
           },
         ]
       }
+      platform_admins: {
+        Row: {
+          created_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      platform_settings: {
+        Row: {
+          business_name: string
+          id: string
+          singleton: boolean
+          support_email: string
+          support_facebook: string
+          support_instructions: string
+          support_phone: string
+          support_website: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          business_name?: string
+          id?: string
+          singleton?: boolean
+          support_email?: string
+          support_facebook?: string
+          support_instructions?: string
+          support_phone?: string
+          support_website?: string
+          updated_at?: string
+        }
+        Update: {
+          business_name?: string
+          id?: string
+          singleton?: boolean
+          support_email?: string
+          support_facebook?: string
+          support_instructions?: string
+          support_phone?: string
+          support_website?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       pricing_adjustments: {
         Row: {
           amount: number
@@ -453,6 +832,7 @@ export type Database = {
           effectivity_date: string
           id: string
           notes: string
+          organization_id: string | null
           pricing_type: string
           status: string
           unit: string
@@ -467,6 +847,7 @@ export type Database = {
           effectivity_date: string
           id?: string
           notes?: string
+          organization_id?: string | null
           pricing_type: string
           status?: string
           unit?: string
@@ -480,12 +861,21 @@ export type Database = {
           effectivity_date?: string
           id?: string
           notes?: string
+          organization_id?: string | null
           pricing_type?: string
           status?: string
           unit?: string
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "pricing_adjustments_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       profiles: {
         Row: {
@@ -494,6 +884,7 @@ export type Database = {
           full_name: string
           id: string
           mobile: string
+          organization_id: string | null
           theme: string
           updated_at: string
         }
@@ -504,6 +895,7 @@ export type Database = {
           full_name?: string
           id: string
           mobile?: string
+          organization_id?: string | null
           theme?: string
           updated_at?: string
         }
@@ -513,10 +905,19 @@ export type Database = {
           full_name?: string
           id?: string
           mobile?: string
+          organization_id?: string | null
           theme?: string
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "profiles_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       receipts: {
         Row: {
@@ -526,6 +927,7 @@ export type Database = {
           id: string
           is_void: boolean
           issued_at: string
+          organization_id: string | null
           payment_id: string
           receipt_number: string
           renter_id: string
@@ -539,6 +941,7 @@ export type Database = {
           id?: string
           is_void?: boolean
           issued_at?: string
+          organization_id?: string | null
           payment_id: string
           receipt_number: string
           renter_id: string
@@ -551,6 +954,7 @@ export type Database = {
           id?: string
           is_void?: boolean
           issued_at?: string
+          organization_id?: string | null
           payment_id?: string
           receipt_number?: string
           renter_id?: string
@@ -562,6 +966,13 @@ export type Database = {
             columns: ["billing_record_id"]
             isOneToOne: false
             referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "receipts_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
           {
@@ -593,6 +1004,7 @@ export type Database = {
           id_type: string
           mobile: string
           notes: string
+          organization_id: string | null
           status: string
           updated_at: string
         }
@@ -609,6 +1021,7 @@ export type Database = {
           id_type?: string
           mobile?: string
           notes?: string
+          organization_id?: string | null
           status?: string
           updated_at?: string
         }
@@ -624,10 +1037,19 @@ export type Database = {
           id_type?: string
           mobile?: string
           notes?: string
+          organization_id?: string | null
           status?: string
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "renters_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       room_assignments: {
         Row: {
@@ -639,6 +1061,7 @@ export type Database = {
           id: string
           monthly_rent: number
           notes: string
+          organization_id: string | null
           renter_id: string
           room_id: string
           security_deposit_date: string | null
@@ -657,6 +1080,7 @@ export type Database = {
           id?: string
           monthly_rent?: number
           notes?: string
+          organization_id?: string | null
           renter_id: string
           room_id: string
           security_deposit_date?: string | null
@@ -674,6 +1098,7 @@ export type Database = {
           id?: string
           monthly_rent?: number
           notes?: string
+          organization_id?: string | null
           renter_id?: string
           room_id?: string
           security_deposit_date?: string | null
@@ -683,6 +1108,13 @@ export type Database = {
           updated_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "room_assignments_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "room_assignments_renter_id_fkey"
             columns: ["renter_id"]
@@ -709,6 +1141,7 @@ export type Database = {
           fund_type: string
           id: string
           notes: string
+          organization_id: string | null
           payment_id: string | null
           renter_id: string
           room_id: string
@@ -725,6 +1158,7 @@ export type Database = {
           fund_type: string
           id?: string
           notes?: string
+          organization_id?: string | null
           payment_id?: string | null
           renter_id: string
           room_id: string
@@ -740,6 +1174,7 @@ export type Database = {
           fund_type?: string
           id?: string
           notes?: string
+          organization_id?: string | null
           payment_id?: string | null
           renter_id?: string
           room_id?: string
@@ -759,6 +1194,13 @@ export type Database = {
             columns: ["billing_record_id"]
             isOneToOne: false
             referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_fund_transactions_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
           {
@@ -792,6 +1234,7 @@ export type Database = {
           max_occupants: number
           monthly_rent: number
           notes: string
+          organization_id: string | null
           room_number: string
           status: Database["public"]["Enums"]["room_status"]
           updated_at: string
@@ -804,6 +1247,7 @@ export type Database = {
           max_occupants?: number
           monthly_rent?: number
           notes?: string
+          organization_id?: string | null
           room_number: string
           status?: Database["public"]["Enums"]["room_status"]
           updated_at?: string
@@ -815,11 +1259,20 @@ export type Database = {
           max_occupants?: number
           monthly_rent?: number
           notes?: string
+          organization_id?: string | null
           room_number?: string
           status?: Database["public"]["Enums"]["room_status"]
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "rooms_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       system_settings: {
         Row: {
@@ -833,6 +1286,7 @@ export type Database = {
           gcash_mobile_number: string
           gcash_qr_path: string
           id: string
+          organization_id: string | null
           owner_email: string
           owner_mobile: string
           owner_name: string
@@ -855,6 +1309,7 @@ export type Database = {
           gcash_mobile_number?: string
           gcash_qr_path?: string
           id?: string
+          organization_id?: string | null
           owner_email?: string
           owner_mobile?: string
           owner_name?: string
@@ -876,6 +1331,7 @@ export type Database = {
           gcash_mobile_number?: string
           gcash_qr_path?: string
           id?: string
+          organization_id?: string | null
           owner_email?: string
           owner_mobile?: string
           owner_name?: string
@@ -886,7 +1342,15 @@ export type Database = {
           water_billing_mode?: string
           water_rate?: number
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "system_settings_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       user_roles: {
         Row: {
@@ -916,6 +1380,7 @@ export type Database = {
           effective_from: string
           id: string
           notes: string
+          organization_id: string | null
           rate: number
           unit: string
           updated_at: string
@@ -927,6 +1392,7 @@ export type Database = {
           effective_from: string
           id?: string
           notes?: string
+          organization_id?: string | null
           rate: number
           unit?: string
           updated_at?: string
@@ -937,18 +1403,36 @@ export type Database = {
           effective_from?: string
           id?: string
           notes?: string
+          organization_id?: string | null
           rate?: number
           unit?: string
           updated_at?: string
           utility_type?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "utility_rates_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      current_organization_id: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      ensure_owner_organization: {
+        Args: { p_boarding_house_name?: string }
+        Returns: Json
+      }
+      get_access_status: { Args: Record<PropertyKey, never>; Returns: Json }
       get_dashboard: { Args: Record<PropertyKey, never>; Returns: Json }
       has_role: {
         Args: {
@@ -957,6 +1441,16 @@ export type Database = {
         }
         Returns: boolean
       }
+      is_org_member: {
+        Args: { _org_id: string; _user_id: string }
+        Returns: boolean
+      }
+      is_org_owner: {
+        Args: { _org_id: string; _user_id: string }
+        Returns: boolean
+      }
+      is_platform_admin: { Args: { _user_id: string }; Returns: boolean }
+      next_payment_series: { Args: Record<PropertyKey, never>; Returns: string }
       owner_exists: { Args: Record<PropertyKey, never>; Returns: boolean }
       reset_all_business_data: {
         Args: { p_confirmation: string }
@@ -978,7 +1472,21 @@ export type Database = {
     }
     Enums: {
       app_role: "owner"
+      license_status_enum:
+        | "issued"
+        | "active"
+        | "expired"
+        | "revoked"
+        | "renewed"
+      license_type_enum: "one_year" | "lifetime"
+      org_member_role: "owner" | "staff"
       room_status: "vacant" | "occupied" | "maintenance"
+      trial_status_type:
+        | "pending_verification"
+        | "active"
+        | "expired"
+        | "converted"
+        | "suspended"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -1107,7 +1615,23 @@ export const Constants = {
   public: {
     Enums: {
       app_role: ["owner"],
+      license_status_enum: [
+        "issued",
+        "active",
+        "expired",
+        "revoked",
+        "renewed",
+      ],
+      license_type_enum: ["one_year", "lifetime"],
+      org_member_role: ["owner", "staff"],
       room_status: ["vacant", "occupied", "maintenance"],
+      trial_status_type: [
+        "pending_verification",
+        "active",
+        "expired",
+        "converted",
+        "suspended",
+      ],
     },
   },
 } as const

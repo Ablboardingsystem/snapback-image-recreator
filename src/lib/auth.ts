@@ -26,14 +26,8 @@ export const registerSchema = z
   .object({
     full_name: z.string().trim().min(2, "Enter your full name").max(120, "Keep it under 120 characters"),
     email: emailSchema,
-    mobile: z
-      .string()
-      .trim()
-      .transform((v) => v.replace(/[\s\-()]/g, ""))
-      .pipe(z.string().regex(/^(\+63|0)9\d{9}$/, "Enter a valid mobile number, like 0917 123 4567")),
     password: passwordSchema,
-    confirm: z.string(),
-    terms: z.boolean().refine((v) => v, { message: "Please accept the terms to continue" }),
+    confirm: z.string().min(1, "Confirm your password"),
   })
   .refine((v) => v.password === v.confirm, { path: ["confirm"], message: "The passwords do not match" });
 

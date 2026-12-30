@@ -1,4 +1,4 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Loader2, MailCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -28,6 +28,7 @@ type Status = "checking" | "pending" | "verified" | "error";
 const COOLDOWN = 60;
 
 function VerifyEmailPage() {
+  const navigate = useNavigate();
   const search = Route.useSearch();
   // Read before the sign-in client consumes the link details in the address bar.
   const hash = useRef(typeof window === "undefined" ? "" : window.location.hash);
@@ -51,12 +52,25 @@ function VerifyEmailPage() {
       setStatus("error");
       return;
     }
-    void supabase.auth.getSession().then(({ data }) => {
+    void supabase.auth.getSession().then(async ({ data }) => {
       const user = data.session?.user;
       if (user?.email) setEmail((current: string) => current || (user.email ?? ""));
-      setStatus(user?.email_confirmed_at ? "verified" : "pending");
+      if (user?.email_confirmed_at) {
+        await supabase.auth.signOut();
+        setStatus("verified");
+      } else {
+        setStatus("pending");
+      }
     });
   }, []);
+
+  useEffect(() => {
+    if (status !== "verified") return;
+    const timer = setTimeout(() => {
+      void navigate({ to: "/auth", replace: true });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [status, navigate]);
 
   useEffect(() => {
     if (wait <= 0) return;
@@ -99,14 +113,14 @@ function VerifyEmailPage() {
 
   if (status === "verified") {
     return (
-      <AuthShell title="Email verified" subtitle="Your owner account is ready.">
+      <AuthShell title="Email verified" subtitle="Your account is verified. Redirecting to sign in...">
         <div className="space-y-5">
-          <AuthNotice tone="success">Your email address has been confirmed.</AuthNotice>
+          <AuthNotice tone="success">Your email address has been confirmed. Please sign in to continue.</AuthNotice>
           <Link
-            to="/dashboard"
+            to="/auth"
             className="bg-brand flex h-11 w-full items-center justify-center rounded-xl text-sm font-semibold text-primary-foreground shadow-lift transition-[filter] hover:brightness-110"
           >
-            Continue to dashboard
+            Go to sign in
           </Link>
         </div>
       </AuthShell>

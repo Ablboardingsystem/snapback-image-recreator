@@ -30,10 +30,12 @@ function LoginPage() {
   const [formError, setFormError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // Someone already signed in has no business on this screen.
+  // Someone already signed in with a verified email has no business on this screen.
   useEffect(() => {
     void supabase.auth.getSession().then(({ data }) => {
-      if (data.session) void navigate({ to: "/dashboard", replace: true });
+      if (data.session?.user?.email_confirmed_at) {
+        void navigate({ to: "/dashboard", replace: true });
+      }
     });
   }, [navigate]);
 
@@ -47,14 +49,20 @@ function LoginPage() {
     }
     setErrors({});
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword(parsed.data);
+    const { data, error } = await supabase.auth.signInWithPassword(parsed.data);
     if (error) {
       setLoading(false);
-      if (error.code === "email_not_confirmed") {
+      if (error.code === "email_not_confirmed" || /email not confirmed/i.test(error.message)) {
         void navigate({ to: "/verify-email", search: { email: parsed.data.email } });
         return;
       }
       setFormError(authErrorMessage(error));
+      return;
+    }
+    if (data.session?.user && !data.session.user.email_confirmed_at) {
+      await supabase.auth.signOut();
+      setLoading(false);
+      void navigate({ to: "/verify-email", search: { email: parsed.data.email } });
       return;
     }
     void navigate({ to: "/dashboard", replace: true });
@@ -105,6 +113,12 @@ function LoginPage() {
         <AuthButton type="submit" loading={loading}>
           {loading ? "Signing in" : "Sign in"}
         </AuthButton>
+        <p className="pt-1 text-center text-sm text-scene-muted">
+          Don&apos;t have an account?{" "}
+          <Link to="/register" className={authLinkClass}>
+            Create here
+          </Link>
+        </p>
       </form>
     </AuthShell>
   );

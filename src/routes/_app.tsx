@@ -16,11 +16,23 @@ function ProtectedAppLayout() {
 
   useEffect(() => {
     let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
+    void supabase.auth.getSession().then(async ({ data }) => {
       if (!active) return;
       if (!data.session) {
         setChecking(false);
         void navigate({ to: "/auth", replace: true });
+        return;
+      }
+      if (!data.session.user.email_confirmed_at) {
+        const unverifiedEmail = data.session.user.email;
+        await supabase.auth.signOut();
+        if (!active) return;
+        setChecking(false);
+        void navigate({
+          to: "/verify-email",
+          ...(unverifiedEmail ? { search: { email: unverifiedEmail } } : {}),
+          replace: true,
+        });
         return;
       }
       setUserId(data.session.user.id);
@@ -32,6 +44,13 @@ function ProtectedAppLayout() {
       if (!session) {
         setUserId(null);
         void navigate({ to: "/auth", replace: true });
+      } else if (!session.user.email_confirmed_at) {
+        setUserId(null);
+        void navigate({
+          to: "/verify-email",
+          ...(session.user.email ? { search: { email: session.user.email } } : {}),
+          replace: true,
+        });
       } else {
         setUserId(session.user.id);
       }

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   Activity,
   AlertCircle,
@@ -17,7 +17,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -33,6 +33,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { DueDateRemindersCard } from "@/components/app/due-date-reminders-card";
 import {
   OutstandingAlertModal,
   type ActiveAssignmentSummaryRow,
@@ -43,6 +44,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { supabase } from "@/integrations/supabase/client";
 import { formatShortDate } from "@/lib/billing-dates";
+import {
+  buildDashboardDueReminders,
+  type DashboardReminderAssignmentInput,
+  type DashboardReminderBillInput,
+} from "@/lib/due-reminders";
 import { formatNumber, formatPeso, formatPesoCompact, monthLabel } from "@/lib/format";
 import { ROOM_STATUS_LABEL, type RoomStatus } from "@/lib/rooms";
 
@@ -81,6 +87,7 @@ function EmptyChart({ message }: { message: string }) {
 }
 
 function DashboardPage() {
+  const navigate = useNavigate();
   const dashQuery = useQuery({
     queryKey: ["dashboard-rpc"],
     queryFn: async () => {
@@ -108,12 +115,17 @@ function DashboardPage() {
       const { data, error } = await supabase
         .from("billing_records")
         .select(
-          "id, renter_id, room_id, billing_period, bill_number, status, due_date, total_amount, amount_paid, balance, renters(full_name), rooms(room_number)",
+          "id, renter_id, room_id, assignment_id, billing_period, bill_number, status, due_date, month_number, period_start, period_end, coverage_month, total_amount, amount_paid, balance, renters(full_name), rooms(room_number), payments(amount, notes)",
         )
         .neq("status", "void")
         .order("due_date", { ascending: true });
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as Array<
+        DashboardReminderBillInput & {
+          renters: { full_name: string } | null;
+          rooms: { room_number: string } | null;
+        }
+      >;
     },
   });
 
@@ -212,6 +224,15 @@ function DashboardPage() {
   }
   const categoryData = Array.from(categoryMap.entries()).map(([name, count]) => ({ name, count }));
 
+  const remindersSummary = useMemo(
+    () =>
+      buildDashboardDueReminders({
+        bills: (billsQuery.data ?? []) as unknown as DashboardReminderBillInput[],
+        activeAssignments: (activeAssignmentsQuery.data ?? []) as unknown as DashboardReminderAssignmentInput[],
+      }),
+    [billsQuery.data, activeAssignmentsQuery.data],
+  );
+
   const upcomingDue = bills
     .filter((b) => b.status === "unpaid" || b.status === "partial" || b.status === "overdue")
     .slice(0, 5);
@@ -280,6 +301,22 @@ function DashboardPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* BOARDING HOUSE | DUE DATE REMINDERS */}
+      <DueDateRemindersCard
+        summary={remindersSummary}
+        isLoading={billsQuery.isLoading || activeAssignmentsQuery.isLoading}
+        error={(billsQuery.error ?? activeAssignmentsQuery.error) as Error | null}
+        onSelectReminder={(item) => {
+          void navigate({
+            to: "/rooms",
+            search: {
+              room: item.roomId,
+              ...(item.monthNumber ? { month: item.monthNumber } : {}),
+            } as never,
+          });
+        }}
+      />
 
       {/* 8 Live KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

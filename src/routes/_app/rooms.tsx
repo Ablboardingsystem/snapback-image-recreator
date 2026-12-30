@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Archive,
+  BookOpen,
   Eye,
   LayoutGrid,
   List,
@@ -11,8 +12,10 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
+
+import { RoomRentalAccountDialog } from "@/components/app/room-rental-account-dialog";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -72,6 +75,17 @@ function RoomsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<RoomRow | null>(null);
   const [viewingRoom, setViewingRoom] = useState<RoomRow | null>(null);
+  const [accountRoomId, setAccountRoomId] = useState<string | null>(null);
+  const [accountMonth, setAccountMonth] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get("room");
+    const monthParam = params.get("month");
+    if (roomParam) setAccountRoomId(roomParam);
+    if (monthParam && Number(monthParam) >= 1) setAccountMonth(Number(monthParam));
+  }, []);
 
   const [roomNumber, setRoomNumber] = useState("");
   const [description, setDescription] = useState("");
@@ -353,6 +367,15 @@ function RoomsPage() {
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setAccountRoomId(r.id)}
+                              title="Open Rental Account & Monthly Ledger"
+                            >
+                              <BookOpen className="mr-1 size-3.5" />
+                              Ledger
+                            </Button>
                             <Button size="icon" variant="ghost" onClick={() => setViewingRoom(r)} aria-label="View room">
                               <Eye className="size-4" />
                             </Button>
@@ -410,6 +433,9 @@ function RoomsPage() {
                         </span>
                       </div>
                       <div className="flex gap-1 pt-1">
+                        <Button size="sm" variant="default" className="flex-1" onClick={() => setAccountRoomId(r.id)}>
+                          Ledger
+                        </Button>
                         <Button size="sm" variant="outline" className="flex-1" onClick={() => setViewingRoom(r)}>
                           View
                         </Button>
@@ -567,6 +593,28 @@ function RoomsPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <RoomRentalAccountDialog
+        roomId={accountRoomId}
+        open={Boolean(accountRoomId)}
+        initialMonthNumber={accountMonth}
+        initialTab={accountMonth ? "summary" : "account"}
+        onOpenChange={(o) => {
+          if (!o) {
+            setAccountRoomId(null);
+            setAccountMonth(null);
+            if (typeof window !== "undefined") {
+              const url = new URL(window.location.href);
+              if (url.searchParams.has("room") || url.searchParams.has("month")) {
+                url.searchParams.delete("room");
+                url.searchParams.delete("month");
+                const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+                window.history.replaceState(window.history.state, "", nextUrl);
+              }
+            }
+          }
+        }}
+      />
     </div>
   );
 }

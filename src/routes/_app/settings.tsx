@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { MessageSquare, Save, Send } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { MessageSquare, QrCode, Save, Send, Trash2, Upload } from "lucide-react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,13 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import { fieldErrors } from "@/lib/auth";
+import {
+  createGcashQrSignedUrl,
+  gcashSettingsSchema,
+  removeGcashQrImage,
+  uploadGcashQrImage,
+  type GcashSettings,
+} from "@/lib/gcash-settings";
 import { invokeOwnerNotification } from "@/lib/notifications";
 import { WATER_MODES, settingsSchema } from "@/lib/settings";
 import { DEFAULT_SMS_PREFS, isValidPhMobile, normalizePhMobile, type SmsPreferences } from "@/lib/sms-alerts";
@@ -43,6 +50,10 @@ function SettingsPage() {
   const [waterMode, setWaterMode] = useState<"fixed_per_renter" | "fixed_per_room" | "metered" | "included">("fixed_per_renter");
   const [waterRate, setWaterRate] = useState("0");
   const [receiptFooter, setReceiptFooter] = useState("");
+  const [gcashEnabled, setGcashEnabled] = useState(false);
+  const [gcashAccountName, setGcashAccountName] = useState("");
+  const [gcashMobileNumber, setGcashMobileNumber] = useState("");
+  const [gcashQrPath, setGcashQrPath] = useState("");
   const [smsPrefs, setSmsPrefs] = useState<SmsPreferences>(DEFAULT_SMS_PREFS);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -96,7 +107,56 @@ function SettingsPage() {
     setWaterMode(s.water_billing_mode as typeof waterMode);
     setWaterRate(String(s.water_rate));
     setReceiptFooter(s.receipt_footer);
+    const g = s as unknown as Partial<GcashSettings>;
+    setGcashEnabled(Boolean(g.gcash_enabled));
+    setGcashAccountName(g.gcash_account_name ?? "");
+    setGcashMobileNumber(g.gcash_mobile_number ?? "");
+    setGcashQrPath(g.gcash_qr_path ?? "");
   }, [settingsQuery.data]);
+
+  const gcashQrUrlQuery = useQuery({
+    queryKey: ["gcash-qr-signed-url", gcashQrPath],
+    enabled: Boolean(gcashQrPath.trim()),
+    queryFn: () => createGcashQrSignedUrl(gcashQrPath),
+  });
+
+  const uploadQrMutation = useMutation({
+    mutationFn: async (file: File) =>
+      uploadGcashQrImage({
+        file,
+        settingsId,
+        previousQrPath: gcashQrPath,
+      }),
+    onSuccess: (res) => {
+      setGcashQrPath(res.path);
+      toast.success("GCash QR image uploaded");
+      void queryClient.invalidateQueries({ queryKey: ["system-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["gcash-qr-signed-url"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const removeQrMutation = useMutation({
+    mutationFn: async () =>
+      removeGcashQrImage({
+        settingsId,
+        currentQrPath: gcashQrPath,
+      }),
+    onSuccess: () => {
+      setGcashQrPath("");
+      toast.success("GCash QR image removed");
+      void queryClient.invalidateQueries({ queryKey: ["system-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["gcash-qr-signed-url"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  function handleQrFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    uploadQrMutation.mutate(file);
+  }
 
   useEffect(() => {
     const p = smsPrefsQuery.data;
@@ -134,13 +194,31 @@ function SettingsPage() {
         setErrors(fieldErrors(parsed.error));
         throw new Error("Please fix the highlighted fields.");
       }
+      const parsedGcash = gcashSettingsSchema.safeParse({
+        gcash_enabled: gcashEnabled,
+        gcash_account_name: gcashAccountName,
+        gcash_mobile_number: gcashMobileNumber,
+        gcash_qr_path: gcashQrPath,
+      });
+      if (!parsedGcash.success) {
+        setErrors(fieldErrors(parsedGcash.error));
+        throw new Error("Please fix the highlighted fields.");
+      }
+
       setErrors({});
-      const v = parsed.data;
+      const v = { ...parsed.data, ...parsedGcash.data };
       if (settingsId) {
-        const { error } = await supabase.from("system_settings").update(v).eq("id", settingsId);
+        const { error } = await supabase
+          .from("system_settings")
+          .update(v as Record<string, unknown> as never)
+          .eq("id", settingsId);
         if (error) throw error;
       } else {
-        const { data, error } = await supabase.from("system_settings").insert(v).select("id").single();
+        const { data, error } = await supabase
+          .from("system_settings")
+          .insert(v as Record<string, unknown> as never)
+          .select("id")
+          .single();
         if (error) throw error;
         setSettingsId(data.id);
       }
@@ -393,6 +471,125 @@ function SettingsPage() {
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="receipt-footer">Receipt Footer Message</Label>
             <Textarea id="receipt-footer" value={receiptFooter} onChange={(e) => setReceiptFooter(e.target.value)} rows={2} placeholder="Thank you for your prompt payment!" />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* GCash Payment Settings */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <QrCode className="size-5 text-primary" /> GCash Payment Settings
+            </CardTitle>
+            <CardDescription>
+              Configure GCash payment instructions and upload your private GCash QR code (PNG, JPG, WEBP up to 5 MB).
+            </CardDescription>
+          </div>
+          <Badge variant={gcashEnabled ? "default" : "secondary"}>
+            {gcashEnabled ? "Enabled" : "Disabled"}
+          </Badge>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
+            <div>
+              <p className="text-sm font-medium">Enable GCash Payments</p>
+              <p className="text-xs text-muted-foreground">
+                Show your GCash QR code and account details when recording GCash payments.
+              </p>
+            </div>
+            <Switch checked={gcashEnabled} onCheckedChange={setGcashEnabled} />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="gcash-account-name">GCash Account Name</Label>
+              <Input
+                id="gcash-account-name"
+                value={gcashAccountName}
+                onChange={(e) => setGcashAccountName(e.target.value)}
+                placeholder="e.g. ABL Boarding House"
+              />
+              {errors["gcash_account_name"] && (
+                <p className="text-xs text-destructive">{errors["gcash_account_name"]}</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="gcash-mobile">GCash Mobile / Account Number</Label>
+              <Input
+                id="gcash-mobile"
+                value={gcashMobileNumber}
+                onChange={(e) => setGcashMobileNumber(e.target.value)}
+                placeholder="e.g. 0917 123 4567"
+              />
+              {errors["gcash_mobile_number"] && (
+                <p className="text-xs text-destructive">{errors["gcash_mobile_number"]}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-4 rounded-lg border border-border bg-muted/20 p-4 sm:flex-row sm:items-center">
+            <div className="flex size-36 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-background">
+              {gcashQrPath && gcashQrUrlQuery.isLoading ? (
+                <span className="text-xs text-muted-foreground">Loading QR...</span>
+              ) : gcashQrUrlQuery.data ? (
+                <img
+                  src={gcashQrUrlQuery.data}
+                  alt="GCash QR Code"
+                  className="size-full object-contain p-1"
+                />
+              ) : (
+                <div className="px-2 text-center text-xs text-muted-foreground">
+                  No QR uploaded
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 space-y-2">
+              <p className="text-sm font-medium">GCash QR Code Image</p>
+              <p className="text-xs text-muted-foreground">
+                Stored securely in the private <code>payment-qr-codes</code> bucket and rendered via authorized signed URLs.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Label
+                  htmlFor="gcash-qr-upload"
+                  className="inline-flex cursor-pointer items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium shadow-xs hover:bg-accent hover:text-accent-foreground"
+                >
+                  <Upload className="mr-1.5 size-3.5" />
+                  {uploadQrMutation.isPending
+                    ? "Uploading..."
+                    : gcashQrPath
+                      ? "Replace QR Image"
+                      : "Upload QR Image"}
+                </Label>
+                <input
+                  id="gcash-qr-upload"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  disabled={uploadQrMutation.isPending}
+                  onChange={handleQrFileChange}
+                />
+                {gcashQrPath && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive"
+                    disabled={removeQrMutation.isPending}
+                    onClick={() => removeQrMutation.mutate()}
+                  >
+                    <Trash2 className="mr-1.5 size-3.5" />
+                    {removeQrMutation.isPending ? "Removing..." : "Remove QR"}
+                  </Button>
+                )}
+              </div>
+              {gcashQrUrlQuery.error && (
+                <p className="text-xs text-destructive">
+                  {(gcashQrUrlQuery.error as Error).message}
+                </p>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>

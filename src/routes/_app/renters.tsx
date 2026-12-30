@@ -53,6 +53,10 @@ interface AssignmentRow {
   status: string;
   monthly_rent: number;
   deposit_amount: number;
+  starting_meter_kwh?: number;
+  advance_payment_amount?: number;
+  advance_payment_date?: string | null;
+  security_deposit_date?: string | null;
   rooms: { room_number: string } | null;
 }
 
@@ -131,6 +135,10 @@ function RentersPage() {
   const [initialBalance, setInitialBalance] = useState("0");
   const [editMonthlyRent, setEditMonthlyRent] = useState("0");
   const [editDeposit, setEditDeposit] = useState("0");
+  const [editStartingMeter, setEditStartingMeter] = useState("0");
+  const [editAdvancePayment, setEditAdvancePayment] = useState("0");
+  const [editAdvanceDate, setEditAdvanceDate] = useState("");
+  const [editDepositDate, setEditDepositDate] = useState("");
   const [waterModeOverride, setWaterModeOverride] = useState<"default" | WaterBillingMode>("default");
   const [waterRateOverride, setWaterRateOverride] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -147,7 +155,7 @@ function RentersPage() {
       const { data, error } = await supabase
         .from("renters")
         .select(
-          "id, full_name, mobile, email, home_address, id_type, id_number, emergency_contact_name, emergency_contact_mobile, status, notes, created_at, room_assignments(id, room_id, start_date, end_date, status, monthly_rent, deposit_amount, rooms(room_number))",
+          "id, full_name, mobile, email, home_address, id_type, id_number, emergency_contact_name, emergency_contact_mobile, status, notes, created_at, room_assignments(id, room_id, start_date, end_date, status, monthly_rent, deposit_amount, starting_meter_kwh, advance_payment_amount, advance_payment_date, security_deposit_date, rooms(room_number))",
         )
         .order("created_at", { ascending: false });
       if (error) throw error;
@@ -200,6 +208,8 @@ function RentersPage() {
       }
       const agreedRent = Math.max(0, Number(editMonthlyRent) || 0);
       const agreedDeposit = Math.max(0, Number(editDeposit) || 0);
+      const agreedStartMeter = Math.max(0, Number(editStartingMeter) || 0);
+      const agreedAdvance = Math.max(0, Number(editAdvancePayment) || 0);
       const selectedRoomObj = (roomsQuery.data ?? []).find((rm) => rm.id === formRoomId);
 
       setErrors({});
@@ -230,7 +240,11 @@ function RentersPage() {
                 start_date: formMoveInDate,
                 monthly_rent: agreedRent,
                 deposit_amount: agreedDeposit,
-              })
+                starting_meter_kwh: agreedStartMeter,
+                advance_payment_amount: agreedAdvance,
+                advance_payment_date: editAdvanceDate || null,
+                security_deposit_date: editDepositDate || null,
+              } as Record<string, unknown> as never)
               .eq("id", activeAssign.id);
             if (updErr) throw updErr;
 
@@ -256,8 +270,12 @@ function RentersPage() {
               start_date: formMoveInDate,
               monthly_rent: agreedRent,
               deposit_amount: agreedDeposit,
+              starting_meter_kwh: agreedStartMeter,
+              advance_payment_amount: agreedAdvance,
+              advance_payment_date: editAdvanceDate || null,
+              security_deposit_date: editDepositDate || null,
               status: "active",
-            });
+            } as Record<string, unknown> as never);
             if (insAssignErr) throw insAssignErr;
           }
 
@@ -287,8 +305,12 @@ function RentersPage() {
             start_date: formMoveInDate,
             monthly_rent: agreedRent,
             deposit_amount: agreedDeposit,
+            starting_meter_kwh: agreedStartMeter,
+            advance_payment_amount: agreedAdvance,
+            advance_payment_date: editAdvanceDate || null,
+            security_deposit_date: editDepositDate || null,
             status: "active",
-          });
+          } as Record<string, unknown> as never);
           if (insAssignErr) throw insAssignErr;
 
           if (selectedRoomObj && Number(selectedRoomObj.monthly_rent) !== agreedRent) {
@@ -448,6 +470,10 @@ function RentersPage() {
     setInitialBalance("0");
     setEditMonthlyRent("0");
     setEditDeposit("0");
+    setEditStartingMeter("0");
+    setEditAdvancePayment("0");
+    setEditAdvanceDate("");
+    setEditDepositDate("");
     setWaterModeOverride("default");
     setWaterRateOverride("");
     setErrors({});
@@ -474,6 +500,10 @@ function RentersPage() {
     setInitialBalance(String(p.initialBalance));
     setEditMonthlyRent(active ? String(active.monthly_rent) : "0");
     setEditDeposit(active ? String(active.deposit_amount) : "0");
+    setEditStartingMeter(active ? String(active.starting_meter_kwh ?? 0) : "0");
+    setEditAdvancePayment(active ? String(active.advance_payment_amount ?? 0) : "0");
+    setEditAdvanceDate(active?.advance_payment_date ?? "");
+    setEditDepositDate(active?.security_deposit_date ?? "");
     setWaterModeOverride(p.waterModeOverride ?? "default");
     setWaterRateOverride(p.waterRateOverride !== null ? String(p.waterRateOverride) : "");
     setErrors({});
@@ -758,8 +788,24 @@ function RentersPage() {
                   <Input id="r-edit-rent" type="number" step="0.01" min="0" value={editMonthlyRent} onChange={(e) => setEditMonthlyRent(e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="r-edit-start-meter">Starting Meter (kWh)</Label>
+                  <Input id="r-edit-start-meter" type="number" step="0.001" min="0" value={editStartingMeter} onChange={(e) => setEditStartingMeter(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-edit-adv">Advance Payment (₱)</Label>
+                  <Input id="r-edit-adv" type="number" step="0.01" min="0" value={editAdvancePayment} onChange={(e) => setEditAdvancePayment(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-edit-adv-date">Advance Payment Date</Label>
+                  <Input id="r-edit-adv-date" type="date" value={editAdvanceDate} onChange={(e) => setEditAdvanceDate(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
                   <Label htmlFor="r-edit-dep">Security Deposit (₱)</Label>
                   <Input id="r-edit-dep" type="number" step="0.01" min="0" value={editDeposit} onChange={(e) => setEditDeposit(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="r-edit-dep-date">Security Deposit Date</Label>
+                  <Input id="r-edit-dep-date" type="date" value={editDepositDate} onChange={(e) => setEditDepositDate(e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
                   <Label>Renter Status</Label>

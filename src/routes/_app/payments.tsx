@@ -7,8 +7,10 @@ import {
   CreditCard,
   Download,
   Eye,
+  Maximize2,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Search,
   Wallet,
@@ -37,6 +39,7 @@ import {
   type PaymentMethod,
 } from "@/lib/billing-engine";
 import { formatPeso, manilaTodayIso } from "@/lib/format";
+import { createGcashQrSignedUrl, type GcashSettings } from "@/lib/gcash-settings";
 import { WATER_MODES } from "@/lib/settings";
 
 export const Route = createFileRoute("/_app/payments")({
@@ -75,6 +78,7 @@ function PaymentsPage() {
 
   const [thankYouReceipt, setThankYouReceipt] = useState<PosReceiptData | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<PosReceiptData | null>(null);
+  const [qrEnlarged, setQrEnlarged] = useState(false);
 
   const settingsQuery = useQuery({
     queryKey: ["system-settings"],
@@ -82,6 +86,16 @@ function PaymentsPage() {
       const { data } = await supabase.from("system_settings").select("*").limit(1).maybeSingle();
       return data;
     },
+  });
+
+  const gcashSettings = (settingsQuery.data ?? {}) as unknown as Partial<GcashSettings>;
+  const gcashEnabled = Boolean(gcashSettings.gcash_enabled);
+  const gcashQrPath = gcashSettings.gcash_qr_path ?? "";
+
+  const gcashQrUrlQuery = useQuery({
+    queryKey: ["gcash-qr-signed-url", gcashQrPath],
+    enabled: Boolean(gcashEnabled && gcashQrPath.trim()),
+    queryFn: () => createGcashQrSignedUrl(gcashQrPath),
   });
 
   const billsQuery = useQuery({
@@ -197,6 +211,10 @@ function PaymentsPage() {
         amountReceived: received,
         method,
       });
+
+      if (method !== "cash" && !reference.trim()) {
+        throw new Error("Enter the GCash / bank transaction reference number before confirming.");
+      }
 
       if (reference.trim()) {
         const dup = (paymentsQuery.data ?? []).find(
@@ -829,6 +847,69 @@ function PaymentsPage() {
               </div>
             </div>
 
+            {method === "gcash" && gcashEnabled && (
+              <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                  <div className="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-background">
+                    {gcashQrPath && gcashQrUrlQuery.isLoading ? (
+                      <span className="text-[11px] text-muted-foreground">Loading QR...</span>
+                    ) : gcashQrUrlQuery.data ? (
+                      <button
+                        type="button"
+                        onClick={() => setQrEnlarged(true)}
+                        className="group relative size-full cursor-pointer"
+                        title="Click to enlarge GCash QR"
+                      >
+                        <img
+                          src={gcashQrUrlQuery.data}
+                          alt="Scan to Pay via GCash"
+                          className="size-full object-contain p-1"
+                        />
+                        <span className="absolute right-1 bottom-1 rounded bg-background/80 p-0.5 text-foreground opacity-80 group-hover:opacity-100">
+                          <Maximize2 className="size-3" />
+                        </span>
+                      </button>
+                    ) : (
+                      <QrCode className="size-8 text-muted-foreground/50" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1 text-xs">
+                    <p className="font-semibold text-sky-700 dark:text-sky-300">
+                      Scan to Pay via GCash
+                    </p>
+                    {(gcashSettings.gcash_account_name || gcashSettings.gcash_mobile_number) && (
+                      <p className="font-medium">
+                        {gcashSettings.gcash_account_name || "GCash Account"}
+                        {gcashSettings.gcash_mobile_number
+                          ? ` · ${gcashSettings.gcash_mobile_number}`
+                          : ""}
+                      </p>
+                    )}
+                    {!gcashQrPath ? (
+                      <p className="text-muted-foreground">
+                        No GCash QR image is configured in Settings yet. Verify the GCash transfer manually using the reference number.
+                      </p>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        Verify the GCash payment and enter the reference number above before confirming.
+                      </p>
+                    )}
+                    {gcashQrUrlQuery.data && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => setQrEnlarged(true)}
+                      >
+                        <Maximize2 className="mr-1 size-3" /> Enlarge QR
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {selectedBill && (
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">
                 <div>
@@ -941,6 +1022,31 @@ function PaymentsPage() {
         onOpenChange={(o) => !o && setActiveReceipt(null)}
         receipt={activeReceipt}
       />
+
+      {/* Enlarged GCash QR Modal */}
+      <Dialog open={qrEnlarged} onOpenChange={setQrEnlarged}>
+        <DialogContent className="max-w-sm text-center">
+          <DialogHeader>
+            <DialogTitle>Scan to Pay via GCash</DialogTitle>
+            <DialogDescription>
+              {gcashSettings.gcash_account_name || "ABL Boarding House"}
+              {gcashSettings.gcash_mobile_number ? ` · ${gcashSettings.gcash_mobile_number}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {gcashQrUrlQuery.data && (
+            <div className="mx-auto flex size-64 items-center justify-center overflow-hidden rounded-lg border border-border bg-white p-2">
+              <img
+                src={gcashQrUrlQuery.data}
+                alt="Enlarged GCash QR Code"
+                className="size-full object-contain"
+              />
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Payment is only recorded after you verify the GCash reference number and confirm.
+          </p>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

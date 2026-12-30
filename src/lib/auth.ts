@@ -25,6 +25,11 @@ export const loginSchema = z.object({
 export const registerSchema = z
   .object({
     full_name: z.string().trim().min(2, "Enter your full name").max(120, "Keep it under 120 characters"),
+    boarding_house_name: z
+      .string()
+      .trim()
+      .min(2, "Enter your boarding house name")
+      .max(120, "Keep it under 120 characters"),
     email: emailSchema,
     password: passwordSchema,
     confirm: z.string().min(1, "Confirm your password"),
@@ -56,8 +61,6 @@ export function authErrorMessage(error: { message: string; code?: string | undef
     return "Too many attempts. Please wait a few minutes and try again.";
   if (code === "user_already_exists" || /already registered/i.test(message))
     return "This email is already registered. Sign in instead.";
-  if (/registration is closed|database error saving new user/i.test(message))
-    return "Registration is closed: this system already has its owner account.";
   if (code === "weak_password") return "That password is too easy to guess. Please choose a stronger one.";
   if (code === "same_password") return "Choose a password different from your current one.";
   if (code === "otp_expired") return "That link has expired. Please request a new one.";

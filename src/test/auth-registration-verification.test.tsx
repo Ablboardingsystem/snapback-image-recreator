@@ -88,7 +88,12 @@ describe("Registration & Email Verification", () => {
     mockOnAuthStateChange.mockReturnValue({
       data: { subscription: { unsubscribe: vi.fn() } },
     });
-    mockRpc.mockResolvedValue({ data: true, error: null });
+    mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === "get_access_status") {
+        return { data: { allowed: true, state: "legacy_owner" }, error: null };
+      }
+      return { data: true, error: null };
+    });
     mockSignOut.mockResolvedValue({ error: null });
   });
 
@@ -103,6 +108,7 @@ describe("Registration & Email Verification", () => {
 
     const mismatch = registerSchema.safeParse({
       full_name: "Maria Santos",
+      boarding_house_name: "Sunrise Boarding House",
       email: "maria@example.com",
       password: "Password1",
       confirm: "Password2",
@@ -114,6 +120,7 @@ describe("Registration & Email Verification", () => {
 
     const valid = registerSchema.safeParse({
       full_name: "Maria Santos",
+      boarding_house_name: "Sunrise Boarding House",
       email: "maria@example.com",
       password: "Password1",
       confirm: "Password1",
@@ -175,6 +182,9 @@ describe("Registration & Email Verification", () => {
     fireEvent.change(screen.getByLabelText("Full Name"), {
       target: { value: "Juan Dela Cruz" },
     });
+    fireEvent.change(screen.getByLabelText("Boarding House Name"), {
+      target: { value: "Sunrise Boarding House" },
+    });
     fireEvent.change(screen.getByLabelText("Email Address"), {
       target: { value: "juan@example.com" },
     });
@@ -199,7 +209,7 @@ describe("Registration & Email Verification", () => {
       expect.objectContaining({
         email: "juan@example.com",
         options: expect.objectContaining({
-          data: { full_name: "Juan Dela Cruz" },
+          data: { full_name: "Juan Dela Cruz", boarding_house_name: "Sunrise Boarding House" },
         }),
       }),
     );
@@ -234,6 +244,9 @@ describe("Registration & Email Verification", () => {
 
     fireEvent.change(screen.getByLabelText("Full Name"), {
       target: { value: "Existing User" },
+    });
+    fireEvent.change(screen.getByLabelText("Boarding House Name"), {
+      target: { value: "Existing Boarding House" },
     });
     fireEvent.change(screen.getByLabelText("Email Address"), {
       target: { value: "existing@example.com" },
@@ -285,7 +298,12 @@ describe("Registration & Email Verification", () => {
       },
     });
 
-    const { unmount } = render(<ProtectedAppLayout />);
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc1}>
+        <ProtectedAppLayout />
+      </QueryClientProvider>,
+    );
     await waitFor(() => {
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/verify-email",
@@ -304,7 +322,12 @@ describe("Registration & Email Verification", () => {
         },
       },
     });
-    render(<ProtectedAppLayout />);
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc2}>
+        <ProtectedAppLayout />
+      </QueryClientProvider>,
+    );
     await waitFor(() => {
       expect(screen.getByTestId("app-shell")).toHaveTextContent("Protected App (owner-1)");
     });

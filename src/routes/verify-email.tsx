@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { AuthButton, AuthField, AuthNotice, AuthShell, authLinkClass } from "@/components/auth/auth-shell";
 import { supabase } from "@/integrations/supabase/client";
 import { authErrorMessage, emailOnlySchema } from "@/lib/auth";
+import { ensureOwnerOrganization } from "@/lib/licensing-service";
 
 export const Route = createFileRoute("/verify-email")({
   validateSearch: (s: Record<string, unknown>): { email?: string } => {
@@ -56,6 +57,15 @@ function VerifyEmailPage() {
       const user = data.session?.user;
       if (user?.email) setEmail((current: string) => current || (user.email ?? ""));
       if (user?.email_confirmed_at) {
+        try {
+          await ensureOwnerOrganization(
+            typeof user.user_metadata?.["boarding_house_name"] === "string"
+              ? user.user_metadata["boarding_house_name"]
+              : undefined,
+          );
+        } catch {
+          // If organization provisioning runs on first login instead, continue safely.
+        }
         await supabase.auth.signOut();
         setStatus("verified");
       } else {

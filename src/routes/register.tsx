@@ -28,7 +28,13 @@ function getVerifyRedirectUrl() {
 }
 
 function RegisterPage() {
-  const [form, setForm] = useState({ full_name: "", email: "", password: "", confirm: "" });
+  const [form, setForm] = useState({
+    full_name: "",
+    boarding_house_name: "",
+    email: "",
+    password: "",
+    confirm: "",
+  });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -62,7 +68,10 @@ function RegisterPage() {
       password: parsed.data.password,
       options: {
         emailRedirectTo: getVerifyRedirectUrl(),
-        data: { full_name: parsed.data.full_name },
+        data: {
+          full_name: parsed.data.full_name,
+          boarding_house_name: parsed.data.boarding_house_name,
+        },
       },
     });
 
@@ -149,7 +158,7 @@ function RegisterPage() {
   return (
     <AuthShell
       title="Create an account"
-      subtitle="Register with your name and email address to get started."
+      subtitle="Register your boarding house and start your 30-day free trial after verifying your email."
       footer={
         <>
           Already have an account?{" "}
@@ -169,6 +178,15 @@ function RegisterPage() {
           value={form.full_name}
           onChange={set("full_name")}
           error={errors["full_name"]}
+        />
+        <AuthField
+          label="Boarding House Name"
+          name="boarding_house_name"
+          autoComplete="organization"
+          placeholder="Sunrise Boarding House"
+          value={form.boarding_house_name}
+          onChange={set("boarding_house_name")}
+          error={errors["boarding_house_name"]}
         />
         <AuthField
           label="Email Address"

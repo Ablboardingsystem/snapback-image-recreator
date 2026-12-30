@@ -30,11 +30,44 @@ function ReceiptsPage() {
       const { data, error } = await db
         .from("receipts")
         .select(
-          "id, receipt_number, amount, issued_at, is_void, renters(full_name, mobile), payments(method, reference_number), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount))",
+          "id, receipt_number, amount, issued_at, is_void, renters(full_name, mobile), payments(method, reference_number, payment_series), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount))",
         )
         .order("issued_at", { ascending: false })
         .limit(100);
-      if (error) throw error;
+      if (error) {
+        const retry = await db
+          .from("receipts")
+          .select(
+            "id, receipt_number, amount, issued_at, is_void, renters(full_name, mobile), payments(method, reference_number), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount))",
+          )
+          .order("issued_at", { ascending: false })
+          .limit(100);
+        if (retry.error) throw retry.error;
+        return (retry.data ?? []) as unknown as Array<{
+          id: string;
+          receipt_number: string;
+          amount: number;
+          issued_at: string;
+          is_void: boolean;
+          renters: { full_name?: string; mobile?: string } | null;
+          payments: { method?: string; reference_number?: string; payment_series?: string | null } | null;
+          billing_records: {
+            bill_number?: string;
+            billing_period?: string;
+            rent_amount?: number;
+            electricity_amount?: number;
+            water_amount?: number;
+            garbage_disposal_amount?: number;
+            other_amount?: number;
+            previous_balance?: number;
+            total_amount?: number;
+            balance?: number;
+            status?: string;
+            rooms?: { room_number?: string } | null;
+            billing_items?: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+          } | null;
+        }>;
+      }
       return (data ?? []) as unknown as Array<{
         id: string;
         receipt_number: string;
@@ -42,7 +75,7 @@ function ReceiptsPage() {
         issued_at: string;
         is_void: boolean;
         renters: { full_name?: string; mobile?: string } | null;
-        payments: { method?: string; reference_number?: string } | null;
+        payments: { method?: string; reference_number?: string; payment_series?: string | null } | null;
         billing_records: {
           bill_number?: string;
           billing_period?: string;
@@ -85,7 +118,7 @@ function ReceiptsPage() {
   function openReceipt(r: NonNullable<typeof receiptsQuery.data>[number]) {
     const s = settingsQuery.data;
     const renter = r.renters as { full_name?: string; mobile?: string } | null;
-    const pay = r.payments as { method?: string; reference_number?: string } | null;
+    const pay = r.payments as { method?: string; reference_number?: string; payment_series?: string | null } | null;
     const bill = r.billing_records as {
       bill_number?: string;
       billing_period?: string;
@@ -133,6 +166,7 @@ function ReceiptsPage() {
       paymentMethod: pay?.method ?? "cash",
       paymentStatus: r.is_void ? "Void" : formatBillStatusLabel(bill?.status ?? "paid").label,
       referenceNumber: pay?.reference_number ?? "",
+      ...(pay?.payment_series ? { paymentSeries: pay.payment_series } : {}),
     });
   }
 

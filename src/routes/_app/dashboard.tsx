@@ -34,6 +34,7 @@ import {
 } from "recharts";
 
 import { DueDateRemindersCard } from "@/components/app/due-date-reminders-card";
+import { TrialStatusBanner } from "@/components/app/trial-status-banner";
 import {
   OutstandingAlertModal,
   type ActiveAssignmentSummaryRow,
@@ -261,6 +262,8 @@ function DashboardPage() {
         activeAssignments={(activeAssignmentsQuery.data ?? []) as unknown as ActiveAssignmentSummaryRow[]}
         monthlyCollected={monthlyRevenue}
       />
+
+      <TrialStatusBanner />
 
       {/* Quick Actions */}
       <Card>

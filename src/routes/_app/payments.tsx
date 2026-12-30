@@ -40,6 +40,13 @@ import {
 } from "@/lib/billing-engine";
 import { formatPeso, manilaTodayIso } from "@/lib/format";
 import { createGcashQrSignedUrl, type GcashSettings } from "@/lib/gcash-settings";
+import {
+  buildPaymentSeriesAuditPayload,
+  computeNextLocalPaymentSeries,
+  normalizePaymentSeries,
+  validatePaymentSeries,
+} from "@/lib/licensing";
+import { fetchNextServerPaymentSeries } from "@/lib/licensing-service";
 import { WATER_MODES } from "@/lib/settings";
 
 export const Route = createFileRoute("/_app/payments")({
@@ -74,6 +81,8 @@ function PaymentsPage() {
   const [paymentDateTime, setPaymentDateTime] = useState(manilaDateTimeLocal);
   const [method, setMethod] = useState<PaymentMethod>("cash");
   const [reference, setReference] = useState("");
+  const [paymentSeries, setPaymentSeries] = useState("");
+  const [generatedPaymentSeries, setGeneratedPaymentSeries] = useState("");
   const [notes, setNotes] = useState("");
 
   const [thankYouReceipt, setThankYouReceipt] = useState<PosReceiptData | null>(null);
@@ -142,11 +151,53 @@ function PaymentsPage() {
       const { data, error } = await db
         .from("payments")
         .select(
-          "id, billing_record_id, renter_id, payment_date, amount, method, reference_number, notes, renters(full_name, mobile), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount)), receipts(receipt_number, issued_at, is_void)",
+          "id, billing_record_id, renter_id, payment_date, amount, method, reference_number, payment_series, notes, renters(full_name, mobile), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount)), receipts(receipt_number, issued_at, is_void)",
         )
         .order("payment_date", { ascending: false })
         .limit(100);
-      if (error) throw error;
+      if (error) {
+        // Safe fallback if payment_series column is not yet deployed in live schema.
+        const retry = await db
+          .from("payments")
+          .select(
+            "id, billing_record_id, renter_id, payment_date, amount, method, reference_number, notes, renters(full_name, mobile), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount)), receipts(receipt_number, issued_at, is_void)",
+          )
+          .order("payment_date", { ascending: false })
+          .limit(100);
+        if (retry.error) throw retry.error;
+        return (retry.data ?? []) as unknown as Array<{
+          id: string;
+          billing_record_id: string;
+          renter_id: string;
+          payment_date: string;
+          amount: number;
+          method: string;
+          reference_number: string;
+          payment_series?: string | null;
+          notes: string;
+          renters: { full_name?: string; mobile?: string } | null;
+          billing_records: {
+            bill_number?: string;
+            billing_period?: string;
+            rent_amount?: number;
+            electricity_amount?: number;
+            water_amount?: number;
+            garbage_disposal_amount?: number;
+            other_amount?: number;
+            previous_balance?: number;
+            total_amount?: number;
+            amount_paid?: number;
+            balance?: number;
+            status?: string;
+            rooms?: { room_number?: string } | null;
+            billing_items?: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+          } | null;
+          receipts:
+            | { receipt_number: string; issued_at: string; is_void: boolean }
+            | Array<{ receipt_number: string; issued_at: string; is_void: boolean }>
+            | null;
+        }>;
+      }
       return (data ?? []) as unknown as Array<{
         id: string;
         billing_record_id: string;
@@ -155,6 +206,7 @@ function PaymentsPage() {
         amount: number;
         method: string;
         reference_number: string;
+        payment_series?: string | null;
         notes: string;
         renters: { full_name?: string; mobile?: string } | null;
         billing_records: {
@@ -192,6 +244,7 @@ function PaymentsPage() {
     remainingBeforePayment?: number;
     method: string;
     referenceNumber?: string;
+    paymentSeries?: string;
     renterName: string;
     renterMobile: string;
     roomNumber: string;
@@ -248,6 +301,7 @@ function PaymentsPage() {
       paymentMethod: params.method,
       paymentStatus: params.paymentStatus,
       referenceNumber: params.referenceNumber ?? "",
+      ...(params.paymentSeries ? { paymentSeries: params.paymentSeries } : {}),
     };
   }
 
@@ -284,24 +338,50 @@ function PaymentsPage() {
       const txIso = paymentDateTime ? new Date(`${paymentDateTime}:00+08:00`).toISOString() : new Date().toISOString();
       const { data: sessionData } = await supabase.auth.getSession();
 
-      const { data: payment, error: payErr } = await supabase
+      const existingSeriesList = (paymentsQuery.data ?? []).map((p) => p.payment_series ?? null);
+      const seriesCheck = validatePaymentSeries(
+        paymentSeries || generatedPaymentSeries || computeNextLocalPaymentSeries(existingSeriesList),
+        existingSeriesList,
+      );
+      if (!seriesCheck.ok) {
+        throw new Error(seriesCheck.message);
+      }
+      const finalSeries = seriesCheck.value;
+      const seriesAudit = buildPaymentSeriesAuditPayload({
+        generatedSeries: generatedPaymentSeries || finalSeries,
+        finalSeries,
+        billNumber: bill.bill_number,
+      });
+
+      const baseInsertPayload = {
+        billing_record_id: bill.id,
+        renter_id: bill.renter_id,
+        payment_date: txIso,
+        amount: calc.appliedAmount,
+        method,
+        reference_number: reference.trim(),
+        notes:
+          method === "cash" && calc.changeAmount > 0
+            ? `${notes.trim()} [Cash Received: ${received.toFixed(2)}, Change: ${calc.changeAmount.toFixed(2)}]`.trim()
+            : notes.trim(),
+        received_by: sessionData.session?.user.id ?? null,
+      };
+
+      const db = supabase as unknown as { from: (t: string) => ReturnType<typeof supabase.from> };
+      let paymentRes = await db
         .from("payments")
-        .insert({
-          billing_record_id: bill.id,
-          renter_id: bill.renter_id,
-          payment_date: txIso,
-          amount: calc.appliedAmount,
-          method,
-          reference_number: reference.trim(),
-          notes:
-            method === "cash" && calc.changeAmount > 0
-              ? `${notes.trim()} [Cash Received: ${received.toFixed(2)}, Change: ${calc.changeAmount.toFixed(2)}]`.trim()
-              : notes.trim(),
-          received_by: sessionData.session?.user.id ?? null,
-        })
+        .insert({ ...baseInsertPayload, payment_series: finalSeries } as never)
         .select("id")
         .single();
-      if (payErr) throw payErr;
+      if (paymentRes.error && /payment_series|schema cache|column/i.test(paymentRes.error.message)) {
+        paymentRes = await supabase
+          .from("payments")
+          .insert(baseInsertPayload)
+          .select("id")
+          .single();
+      }
+      const { data: payment, error: payErr } = paymentRes;
+      if (payErr || !payment) throw payErr ?? new Error("Failed to save payment.");
 
       const newAmountPaid = Number((prevPaid + calc.appliedAmount).toFixed(2));
       const { error: updErr } = await supabase
@@ -326,12 +406,14 @@ function PaymentsPage() {
       if (rcpErr) throw rcpErr;
 
       await supabase.from("audit_logs").insert({
-        action: "record_payment",
+        action: seriesAudit.was_edited ? "record_payment_series_edited" : "record_payment",
         entity_type: "payments",
         entity_id: payment.id,
         new_data: {
           bill_number: bill.bill_number,
           receipt_number: receiptRow.receipt_number,
+          payment_series: finalSeries,
+          ...(seriesAudit.was_edited ? { payment_series_audit: seriesAudit } : {}),
           method,
           amount_received: received,
           applied_amount: calc.appliedAmount,
@@ -355,6 +437,7 @@ function PaymentsPage() {
         remainingBeforePayment: remainingBefore,
         method,
         referenceNumber: reference.trim(),
+        paymentSeries: finalSeries,
         renterName: renter?.full_name ?? "Renter",
         renterMobile: renter?.mobile ?? "",
         roomNumber: room?.room_number ?? "—",
@@ -511,7 +594,20 @@ function PaymentsPage() {
     setMethod("cash");
     setReference("");
     setNotes("");
+    const fallbackSeries = computeNextLocalPaymentSeries((paymentsQuery.data ?? []).map((p) => p.payment_series ?? null));
+    setGeneratedPaymentSeries(fallbackSeries);
+    setPaymentSeries(fallbackSeries);
     setOpen(true);
+    void fetchNextServerPaymentSeries()
+      .then((serverSeries) => {
+        if (serverSeries) {
+          setGeneratedPaymentSeries(serverSeries);
+          setPaymentSeries(serverSeries);
+        }
+      })
+      .catch(() => {
+        // Keep safe local fallback series if RPC is unavailable.
+      });
   }
 
   function handleReprint(p: NonNullable<typeof paymentsQuery.data>[number]) {
@@ -540,6 +636,7 @@ function PaymentsPage() {
         amountPaidNow: Number(p.amount),
         method: p.method,
         referenceNumber: p.reference_number,
+        ...(p.payment_series ? { paymentSeries: p.payment_series } : {}),
         renterName: renter?.full_name ?? "Renter",
         renterMobile: renter?.mobile ?? "",
         roomNumber: b?.rooms?.room_number ?? "—",
@@ -765,7 +862,12 @@ function PaymentsPage() {
                     const reversed = isPaymentReversed(p.notes);
                     return (
                       <TableRow key={p.id}>
-                        <TableCell className="font-mono text-xs">{rcp?.receipt_number ?? "—"}</TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <div>{rcp?.receipt_number ?? "—"}</div>
+                          {p.payment_series && (
+                            <div className="text-[10px] text-muted-foreground">{p.payment_series}</div>
+                          )}
+                        </TableCell>
                         <TableCell className="font-mono text-xs">
                           {(p.billing_records as { bill_number?: string } | null)?.bill_number ?? "—"}
                         </TableCell>
@@ -893,6 +995,21 @@ function PaymentsPage() {
                   value={paymentDateTime}
                   onChange={(e) => setPaymentDateTime(e.target.value)}
                 />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="p-series">Payment Series (Auto / Editable) *</Label>
+                <Input
+                  id="p-series"
+                  value={paymentSeries}
+                  onChange={(e) => setPaymentSeries(normalizePaymentSeries(e.target.value))}
+                  placeholder="PAY-2026-000001"
+                  className="font-mono"
+                />
+                {generatedPaymentSeries && paymentSeries && paymentSeries !== generatedPaymentSeries && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                    Manually edited from {generatedPaymentSeries}. This change will be logged.
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="p-ref">Reference No. {method === "cash" ? "(optional)" : "*"}</Label>

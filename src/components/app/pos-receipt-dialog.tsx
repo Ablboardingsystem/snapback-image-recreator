@@ -42,6 +42,7 @@ export interface PosReceiptData {
   paymentMethod: string;
   paymentStatus: string;
   referenceNumber?: string;
+  paymentSeries?: string;
 }
 
 type ReceiptPrintLayout = "thermal" | "A4" | "Letter";
@@ -89,6 +90,7 @@ function buildPrintableHtml(d: PosReceiptData, layout: ReceiptPrintLayout): stri
     </div>
     <div class="divider"></div>
     <div class="row"><span class="muted">Receipt No.</span><span class="bold">${d.receiptNumber}</span></div>
+    ${d.paymentSeries ? `<div class="row"><span class="muted">Payment Series</span><span class="bold">${d.paymentSeries}</span></div>` : ""}
     <div class="row"><span class="muted">Invoice No.</span><span>${d.billNumber}</span></div>
     <div class="row"><span class="muted">Transaction Date</span><span>${txDate}</span></div>
     <div class="row"><span class="muted">Transaction Time</span><span>${txTime}</span></div>
@@ -212,6 +214,12 @@ export function PosReceiptDialog({
                   <span className="text-muted-foreground">Room</span>
                   <span>Room {receipt.roomNumber}</span>
                 </div>
+                {receipt.paymentSeries && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Payment Series</span>
+                    <span className="font-mono font-semibold">{receipt.paymentSeries}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Billing Period</span>
                   <span>{formatShortDate(receipt.billingPeriod)}</span>

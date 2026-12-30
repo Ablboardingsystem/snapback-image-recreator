@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ABL Solutions | License Generator &amp; Management</title>
+  <style>
+    :root {
+      --bg: #071226;
+      --bg-soft: #0e1e3a;
+      --card: #102344;
+      --line: rgba(148, 163, 184, 0.22);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --brand: #356ae6;
+      --brand-hover: #2957c8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #16305f 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
+    .header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--line); margin-bottom: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 44px; height: 44px; border-radius: 12px;
+      background: linear-gradient(135deg, #356ae6, #1d4ed8);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; letter-spacing: 0.04em; box-shadow: 0 8px 24px rgba(53,106,230,0.35);
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 800; }
+    .sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .card {
+      background: rgba(16, 35, 68, 0.92);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+      margin-bottom: 20px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
+    .card p.desc { margin: 0 0 16px; font-size: 12px; color: var(--muted); }
+    .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+    .two-col { display: grid; gap: 20px; grid-template-columns: 1fr; }
+    @media (min-width: 960px) { .two-col { grid-template-columns: 420px 1fr; } }
+    label { display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
+    input, select, textarea {
+      width: 100%; border-radius: 10px; border: 1px solid var(--line);
+      background: var(--bg-soft); color: var(--text);
+      padding: 10px 12px; font-size: 13px; outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--brand); }
+    textarea { min-height: 70px; resize: vertical; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border: none; border-radius: 10px; padding: 10px 16px;
+      font-size: 13px; font-weight: 700; cursor: pointer;
+      background: var(--brand); color: #fff; transition: background 0.15s;
+    }
+    .btn:hover { background: var(--brand-hover); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-ghost { background: rgba(148,163,184,0.14); color: var(--text); }
+    .btn-ghost:hover { background: rgba(148,163,184,0.24); }
+    .btn-danger { background: var(--danger); }
+    .btn-sm { padding: 6px 10px; font-size: 11px; border-radius: 8px; }
+    .notice {
+      padding: 10px 12px; border-radius: 10px; font-size: 12px; margin-bottom: 14px;
+      border: 1px solid var(--line); background: rgba(53,106,230,0.12);
+    }
+    .notice.err { border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.12); color: #fecaca; }
+    .notice.ok { border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.12); color: #a7f3d0; }
+    .key-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 17px; font-weight: 800; letter-spacing: 0.08em;
+      text-align: center; padding: 14px; border-radius: 10px;
+      background: #061021; border: 1px dashed #60a5fa; color: #93c5fd;
+      margin: 12px 0;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .b-active { background: rgba(16,185,129,0.18); color: #6ee7b7; }
+    .b-issued { background: rgba(59,130,246,0.18); color: #93c5fd; }
+    .b-expired { background: rgba(245,158,11,0.18); color: #fcd34d; }
+    .b-revoked { background: rgba(239,68,68,0.18); color: #fca5a5; }
+    .stats { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 20px; }
+    .stat { background: rgba(14,30,58,0.9); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .stat .label { font-size: 11px; color: var(--muted); }
+    .stat .val { font-size: 22px; font-weight: 800; margin-top: 4px; }
+    .hidden { display: none !important; }
+    @media print {
+      body { background: #fff; color: #0f172a; }
+      .no-print { display: none !important; }
+      .card { background: #fff; border: 2px solid #1e3a8a; box-shadow: none; color: #0f172a; }
+      .key-box { background: #f1f5f9; color: #0f172a; border-color: #1e3a8a; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header no-print">
+      <div class="brand">
+        <div class="logo">ABL</div>
+        <div>
+          <h1>ABL Software Solutions — License Generator</h1>
+          <p class="sub">Commercial admin console for ABL Boarding House Management System (no secrets stored in this file)</p>
+        </div>
+      </div>
+      <div class="row">
+        <span id="admin-email-badge" class="sub hidden"></span>
+        <button id="btn-logout" class="btn btn-ghost btn-sm hidden" type="button">Sign Out</button>
+      </div>
+    </div>
+
+    <!-- Admin Login Card -->
+    <div id="login-card" class="card no-print" style="max-width: 520px; margin: 40px auto;">
+      <h2>Administrator Sign In</h2>
+      <p class="desc">Sign in with your ABL platform administrator account. All license generation and revocation run server-side inside the protected <code>license-admin</code> Edge Function.</p>
+      <div id="login-notice" class="notice err hidden"></div>
+      <form id="login-form">
+        <div style="margin-bottom: 12px;">
+          <label for="supabase-url">Supabase Project URL</label>
+          <input id="supabase-url" type="url" placeholder="https://your-project.supabase.co" required />
+        </div>
+        <div style="margin-bottom: 12px;">
+          <label for="supabase-anon">Supabase Publishable / Anon Key</label>
+          <input id="supabase-anon" type="text" placeholder="eyJ... (public anon key only — NEVER paste service_role key)" required />
+        </div>
+        <div style="margin-bottom: 12px;">
+          <label for="admin-email">Admin Email</label>
+          <input id="admin-email" type="email" placeholder="admin@ablsolutions.com" required />
+        </div>
+        <div style="margin-bottom: 16px;">
+          <label for="admin-password">Admin Password</label>
+          <input id="admin-password" type="password" required />
+        </div>
+        <button id="btn-login" class="btn" type="submit" style="width: 100%;">Sign In to License Console</button>
+      </form>
+      <p class="desc" style="margin-top: 14px; margin-bottom: 0;">
+        <strong>Security Note:</strong> Never paste a <code>service_role</code> key or <code>LICENSE_SIGNING_SECRET</code> into this HTML file. Those live strictly in Supabase Edge Function secrets.
+      </p>
+    </div>
+
+    <!-- Main Dashboard -->
+    <div id="app" class="hidden">
+      <div class="stats no-print">
+        <div class="stat"><div class="label">Total Licenses</div><div class="val" id="stat-total">0</div></div>
+        <div class="stat"><div class="label">Active</div><div class="val" id="stat-active">0</div></div>
+        <div class="stat"><div class="label">Issued (Unused)</div><div class="val" id="stat-issued">0</div></div>
+        <div class="stat"><div class="label">Revoked / Expired</div><div class="val" id="stat-inactive">0</div></div>
+      </div>
+
+      <div id="global-notice" class="notice hidden no-print"></div>
+
+      <div class="two-col">
+        <!-- Generator Form -->
+        <div>
+          <div class="card no-print">
+            <h2>Generate License Key</h2>
+            <p class="desc">Keys are generated server-side using CSPRNG and HMAC-SHA256 signing.</p>
+            <form id="issue-form">
+              <div style="margin-bottom: 12px;">
+                <label for="cust-name">Customer Name *</label>
+                <input id="cust-name" required placeholder="Maria Santos" />
+              </div>
+              <div style="margin-bottom: 12px;">
+                <label for="cust-email">Registered Email *</label>
+                <input id="cust-email" type="email" required placeholder="maria@example.com" />
+              </div>
+              <div style="margin-bottom: 12px;">
+                <label for="cust-bh">Boarding House Name *</label>
+                <input id="cust-bh" required placeholder="Sunrise Boarding House" />
+              </div>
+              <div style="margin-bottom: 12px;">
+                <label for="lic-type">License Type *</label>
+                <select id="lic-type">
+                  <option value="one_year">One-Year License (365 Days)</option>
+                  <option value="lifetime">Lifetime License (No Expiry)</option>
+                </select>
+              </div>
+              <div class="grid" style="margin-bottom: 16px;">
+                <div>
+                  <label>Issue Date</label>
+                  <input id="preview-issue" readonly />
+                </div>
+                <div>
+                  <label>Expiration Date</label>
+                  <input id="preview-expiry" readonly />
+                </div>
+              </div>
+              <button id="btn-issue" class="btn" type="submit" style="width: 100%;">Generate License Key</button>
+            </form>
+          </div>
+
+          <!-- Contact Settings -->
+          <div class="card no-print">
+            <h2>ABL Solutions Contact Details</h2>
+            <p class="desc">Shown inside customer trial banners and Trial Expired / License Activation screens.</p>
+            <form id="contact-form">
+              <div style="margin-bottom: 10px;"><label>Business Name</label><input id="ct-name" value="ABL Solutions" /></div>
+              <div style="margin-bottom: 10px;"><label>Support Email</label><input id="ct-email" type="email" placeholder="support@example.com" /></div>
+              <div style="margin-bottom: 10px;"><label>Phone / Mobile</label><input id="ct-phone" placeholder="09XX XXX XXXX" /></div>
+              <div style="margin-bottom: 10px;"><label>Facebook Page / Messenger</label><input id="ct-fb" placeholder="https://facebook.com/..." /></div>
+              <div style="margin-bottom: 10px;"><label>Website</label><input id="ct-web" placeholder="https://..." /></div>
+              <div style="margin-bottom: 12px;"><label>Instructions</label><textarea id="ct-inst"></textarea></div>
+              <button class="btn btn-ghost" type="submit" style="width: 100%;">Save Contact Settings</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Issued Certificate + License Management Table -->
+        <div>
+          <div id="cert-card" class="card hidden">
+            <h2>Official Software License Certificate</h2>
+            <p class="desc">Deliver this key securely to the customer. The plaintext key is displayed only once at issuance.</p>
+            <div class="key-box" id="cert-key"></div>
+            <div class="grid" style="font-size: 12px; margin-bottom: 14px;">
+              <div><label>License ID</label><div id="cert-id">—</div></div>
+              <div><label>Status</label><div id="cert-status">ISSUED</div></div>
+              <div><label>Customer Name</label><div id="cert-name">—</div></div>
+              <div><label>Registered Email</label><div id="cert-email">—</div></div>
+              <div><label>Boarding House</label><div id="cert-bh">—</div></div>
+              <div><label>License Type</label><div id="cert-type">—</div></div>
+              <div><label>Issue Date</label><div id="cert-issued">—</div></div>
+              <div><label>Expiration Date</label><div id="cert-expiry">—</div></div>
+            </div>
+            <div class="row no-print">
+              <button id="btn-copy-key" class="btn btn-sm" type="button">Copy License Key</button>
+              <button id="btn-print-cert" class="btn btn-ghost btn-sm" type="button">Print License Certificate</button>
+            </div>
+          </div>
+
+          <div class="card no-print">
+            <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+              <div>
+                <h2 style="margin-bottom: 2px;">License Registry</h2>
+                <p class="desc" style="margin: 0;">Search, inspect, and revoke customer licenses.</p>
+              </div>
+              <div class="row">
+                <input id="search-input" placeholder="Search name, email, house..." style="width: 220px;" />
+                <button id="btn-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+              </div>
+            </div>
+            <div style="overflow-x: auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Type</th>
+                    <th>Key Hint</th>
+                    <th>Issued / Expiry</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="license-tbody">
+                  <tr><td colspan="6" style="color: var(--muted); text-align: center; padding: 20px;">No licenses loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card no-print">
+            <h2>License Audit History</h2>
+            <p class="desc">Recent issuance, activation, expiration, and revocation events.</p>
+            <div style="overflow-x: auto; max-height: 260px;">
+              <table>
+                <thead>
+                  <tr><th>Date</th><th>Action</th><th>Details</th></tr>
+                </thead>
+                <tbody id="audit-tbody">
+                  <tr><td colspan="3" style="color: var(--muted); text-align: center; padding: 14px;">No audit events.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      url: localStorage.getItem("abl_lic_url") || "",
+      anon: localStorage.getItem("abl_lic_anon") || "",
+      token: sessionStorage.getItem("abl_lic_token") || "",
+      email: sessionStorage.getItem("abl_lic_email") || "",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showNotice(id, msg, type = "ok") {
+      const el = $(id);
+      el.textContent = msg;
+      el.className = "notice " + (type === "err" ? "err" : "ok");
+    }
+
+    function hideNotice(id) {
+      $(id).classList.add("hidden");
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-PH", {
+        timeZone: "Asia/Manila", year: "numeric", month: "short", day: "numeric"
+      });
+    }
+
+    function updatePreviewDates() {
+      const now = new Date();
+      $("preview-issue").value = fmtDate(now.toISOString());
+      if ($("lic-type").value === "lifetime") {
+        $("preview-expiry").value = "LIFETIME – NO EXPIRY";
+      } else {
+        $("preview-expiry").value = fmtDate(new Date(now.getTime() + 365 * 86400000).toISOString());
+      }
+    }
+
+    async function callAdmin(payload) {
+      const res = await fetch(`${state.url.replace(/\/+$/, "")}/functions/v1/license-admin`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: state.anon,
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      return data;
+    }
+
+    async function loadDashboard() {
+      const search = $("search-input").value.trim();
+      const data = await callAdmin({ action: "list", search });
+      const list = data.licenses || [];
+      $("stat-total").textContent = list.length;
+      $("stat-active").textContent = list.filter((x) => x.status === "active").length;
+      $("stat-issued").textContent = list.filter((x) => x.status === "issued").length;
+      $("stat-inactive").textContent = list.filter((x) => x.status === "revoked" || x.status === "expired").length;
+
+      const tbody = $("license-tbody");
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="color: var(--muted); text-align: center; padding: 20px;">No licenses found.</td></tr>';
+      } else {
+        tbody.innerHTML = list.map((l) => {
+          const badgeClass = l.status === "active" ? "b-active" : l.status === "issued" ? "b-issued" : l.status === "expired" ? "b-expired" : "b-revoked";
+          const expiry = l.license_type === "lifetime" ? "LIFETIME – NO EXPIRY" : fmtDate(l.expires_at);
+          return `<tr>
+            <td><strong>${escapeHtml(l.customer_name)}</strong><br><span class="sub">${escapeHtml(l.registered_email)}</span><br><span class="sub">${escapeHtml(l.boarding_house_name)}</span></td>
+            <td>${l.license_type === "lifetime" ? "Lifetime" : "One-Year"}</td>
+            <td><code>${escapeHtml(l.license_key_hint)}</code></td>
+            <td>${fmtDate(l.issued_at)}<br><span class="sub">Exp: ${expiry}</span></td>
+            <td><span class="badge ${badgeClass}">${escapeHtml(l.status)}</span>${l.revoked_reason ? `<br><span class="sub">${escapeHtml(l.revoked_reason)}</span>` : ""}</td>
+            <td>${l.status !== "revoked" ? `<button class="btn btn-danger btn-sm" onclick="revokeLicense('${l.id}')">Revoke</button>` : "—"}</td>
+          </tr>`;
+        }).join("");
+      }
+
+      const logs = data.audit_logs || [];
+      const atbody = $("audit-tbody");
+      if (!logs.length) {
+        atbody.innerHTML = '<tr><td colspan="3" style="color: var(--muted); text-align: center; padding: 14px;">No audit events.</td></tr>';
+      } else {
+        atbody.innerHTML = logs.map((a) => `<tr>
+          <td>${fmtDate(a.created_at)}</td>
+          <td><strong>${escapeHtml(a.action)}</strong></td>
+          <td style="font-family: monospace; font-size: 11px;">${escapeHtml(JSON.stringify(a.details || {}))}</td>
+        </tr>`).join("");
+      }
+    }
+
+    async function loadContactSettings() {
+      const data = await callAdmin({ action: "contact_settings" });
+      const s = data.settings || {};
+      $("ct-name").value = s.business_name || "ABL Solutions";
+      $("ct-email").value = s.support_email || "";
+      $("ct-phone").value = s.support_phone || "";
+      $("ct-fb").value = s.support_facebook || "";
+      $("ct-web").value = s.support_website || "";
+      $("ct-inst").value = s.support_instructions || "";
+    }
+
+    window.revokeLicense = async function (id) {
+      const reason = prompt("Enter reason for revoking this license:");
+      if (reason === null) return;
+      try {
+        await callAdmin({ action: "revoke", license_id: id, reason: reason.trim() || "Revoked by administrator" });
+        showNotice("global-notice", "License revoked successfully.", "ok");
+        await loadDashboard();
+      } catch (err) {
+        showNotice("global-notice", err.message, "err");
+      }
+    };
+
+    function escapeHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    $("supabase-url").value = state.url;
+    $("supabase-anon").value = state.anon;
+    $("lic-type").addEventListener("change", updatePreviewDates);
+    updatePreviewDates();
+
+    $("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideNotice("login-notice");
+      const url = $("supabase-url").value.trim().replace(/\/+$/, "");
+      const anon = $("supabase-anon").value.trim();
+      const email = $("admin-email").value.trim();
+      const password = $("admin-password").value;
+      $("btn-login").disabled = true;
+      try {
+        const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", apikey: anon },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.access_token) throw new Error(data.error_description || data.msg || "Invalid credentials");
+        state.url = url;
+        state.anon = anon;
+        state.token = data.access_token;
+        state.email = email;
+        localStorage.setItem("abl_lic_url", url);
+        localStorage.setItem("abl_lic_anon", anon);
+        sessionStorage.setItem("abl_lic_token", data.access_token);
+        sessionStorage.setItem("abl_lic_email", email);
+        $("login-card").classList.add("hidden");
+        $("app").classList.remove("hidden");
+        $("admin-email-badge").textContent = email;
+        $("admin-email-badge").classList.remove("hidden");
+        $("btn-logout").classList.remove("hidden");
+        await loadDashboard();
+        await loadContactSettings();
+      } catch (err) {
+        showNotice("login-notice", err.message, "err");
+      } finally {
+        $("btn-login").disabled = false;
+      }
+    });
+
+    $("btn-logout").addEventListener("click", () => {
+      sessionStorage.removeItem("abl_lic_token");
+      sessionStorage.removeItem("abl_lic_email");
+      location.reload();
+    });
+
+    $("issue-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hideNotice("global-notice");
+      $("btn-issue").disabled = true;
+      try {
+        const data = await callAdmin({
+          action: "issue",
+          customer_name: $("cust-name").value.trim(),
+          registered_email: $("cust-email").value.trim(),
+          boarding_house_name: $("cust-bh").value.trim(),
+          license_type: $("lic-type").value,
+        });
+        const lic = data.license;
+        $("cert-key").textContent = data.license_key;
+        $("cert-id").textContent = lic.id;
+        $("cert-name").textContent = lic.customer_name;
+        $("cert-email").textContent = lic.registered_email;
+        $("cert-bh").textContent = lic.boarding_house_name;
+        $("cert-type").textContent = lic.license_type === "lifetime" ? "Lifetime License" : "One-Year License (365 Days)";
+        $("cert-issued").textContent = fmtDate(lic.issued_at);
+        $("cert-expiry").textContent = lic.license_type === "lifetime" ? "LIFETIME – NO EXPIRY" : fmtDate(lic.expires_at);
+        $("cert-status").textContent = String(lic.status).toUpperCase();
+        $("cert-card").classList.remove("hidden");
+        showNotice("global-notice", "License key issued successfully. Copy or print the certificate now.", "ok");
+        await loadDashboard();
+      } catch (err) {
+        showNotice("global-notice", err.message, "err");
+      } finally {
+        $("btn-issue").disabled = false;
+      }
+    });
+
+    $("contact-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await callAdmin({
+          action: "update_contact_settings",
+          business_name: $("ct-name").value.trim(),
+          support_email: $("ct-email").value.trim(),
+          support_phone: $("ct-phone").value.trim(),
+          support_facebook: $("ct-fb").value.trim(),
+          support_website: $("ct-web").value.trim(),
+          support_instructions: $("ct-inst").value.trim(),
+        });
+        showNotice("global-notice", "Contact settings saved.", "ok");
+      } catch (err) {
+        showNotice("global-notice", err.message, "err");
+      }
+    });
+
+    $("btn-copy-key").addEventListener("click", async () => {
+      await navigator.clipboard.writeText($("cert-key").textContent);
+      showNotice("global-notice", "License key copied to clipboard.", "ok");
+    });
+
+    $("btn-print-cert").addEventListener("click", () => window.print());
+    $("btn-refresh").addEventListener("click", () => loadDashboard().catch((err) => showNotice("global-notice", err.message, "err")));
+    $("search-input").addEventListener("input", () => loadDashboard().catch(() => {}));
+
+    if (state.token && state.url && state.anon) {
+      $("login-card").classList.add("hidden");
+      $("app").classList.remove("hidden");
+      $("admin-email-badge").textContent = state.email;
+      $("admin-email-badge").classList.remove("hidden");
+      $("btn-logout").classList.remove("hidden");
+      loadDashboard().then(loadContactSettings).catch((err) => showNotice("global-notice", err.message, "err"));
+    }
+  </script>
+</body>
+</html>

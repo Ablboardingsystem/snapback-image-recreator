@@ -1094,6 +1094,18 @@ BEGIN
     IF v_ref_org IS DISTINCT FROM NEW.organization_id THEN
       RAISE EXCEPTION 'Cross-organization renter reference rejected.' USING ERRCODE = 'foreign_key_violation';
     END IF;
+    IF NEW.billing_record_id IS NOT NULL THEN
+      SELECT organization_id INTO v_ref_org FROM public.billing_records WHERE id = NEW.billing_record_id;
+      IF v_ref_org IS DISTINCT FROM NEW.organization_id THEN
+        RAISE EXCEPTION 'Cross-organization billing record reference rejected.' USING ERRCODE = 'foreign_key_violation';
+      END IF;
+    END IF;
+    IF NEW.payment_id IS NOT NULL THEN
+      SELECT organization_id INTO v_ref_org FROM public.payments WHERE id = NEW.payment_id;
+      IF v_ref_org IS DISTINCT FROM NEW.organization_id THEN
+        RAISE EXCEPTION 'Cross-organization payment reference rejected.' USING ERRCODE = 'foreign_key_violation';
+      END IF;
+    END IF;
   ELSIF TG_TABLE_NAME = 'notification_logs' THEN
     IF NEW.renter_id IS NOT NULL THEN
       SELECT organization_id INTO v_ref_org FROM public.renters WHERE id = NEW.renter_id;

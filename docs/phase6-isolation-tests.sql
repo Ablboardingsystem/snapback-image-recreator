@@ -64,6 +64,10 @@ DECLARE
   v_room_a UUID;
   v_room_b UUID;
   v_renter_a UUID;
+  v_renter_b UUID;
+  v_assign_b UUID;
+  v_bill_a UUID;
+  v_payment_a UUID;
   v_count INTEGER;
   v_blocked BOOLEAN;
   v_series_a TEXT;
@@ -111,6 +115,53 @@ BEGIN
   END;
   ASSERT v_blocked, 'FAIL: Cross-org billing_records insert was not blocked!';
   RAISE NOTICE 'PASS: Cross-organization billing_records reference blocked.';
+
+  -- Cross-org room_fund_transactions nullable billing_record_id / payment_id must FAIL,
+  -- while valid NULL values must SUCCEED.
+  INSERT INTO public.renters (organization_id, full_name) VALUES (v_org_b, 'Renter B') RETURNING id INTO v_renter_b;
+  INSERT INTO public.room_assignments (organization_id, room_id, renter_id, monthly_rent)
+    VALUES (v_org_b, v_room_b, v_renter_b, 6000) RETURNING id INTO v_assign_b;
+  INSERT INTO public.billing_records (organization_id, bill_number, room_id, renter_id, billing_period, total_amount)
+    VALUES (v_org_a, 'BILL-A-VALID-1', v_room_a, v_renter_a, current_date, 5000) RETURNING id INTO v_bill_a;
+  INSERT INTO public.payments (organization_id, billing_record_id, renter_id, amount, method)
+    VALUES (v_org_a, v_bill_a, v_renter_a, 1000, 'cash') RETURNING id INTO v_payment_a;
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.room_fund_transactions (
+      organization_id, assignment_id, room_id, renter_id, billing_record_id,
+      fund_type, transaction_type, amount, transaction_date
+    ) VALUES (
+      v_org_b, v_assign_b, v_room_b, v_renter_b, v_bill_a,
+      'advance', 'applied', 500, current_date
+    );
+  EXCEPTION WHEN foreign_key_violation THEN
+    v_blocked := true;
+  END;
+  ASSERT v_blocked, 'FAIL: Cross-org room_fund_transactions.billing_record_id insert was not blocked!';
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.room_fund_transactions (
+      organization_id, assignment_id, room_id, renter_id, payment_id,
+      fund_type, transaction_type, amount, transaction_date
+    ) VALUES (
+      v_org_b, v_assign_b, v_room_b, v_renter_b, v_payment_a,
+      'advance', 'applied', 500, current_date
+    );
+  EXCEPTION WHEN foreign_key_violation THEN
+    v_blocked := true;
+  END;
+  ASSERT v_blocked, 'FAIL: Cross-org room_fund_transactions.payment_id insert was not blocked!';
+
+  INSERT INTO public.room_fund_transactions (
+    organization_id, assignment_id, room_id, renter_id, billing_record_id, payment_id,
+    fund_type, transaction_type, amount, transaction_date
+  ) VALUES (
+    v_org_b, v_assign_b, v_room_b, v_renter_b, NULL, NULL,
+    'advance', 'received', 6000, current_date
+  );
+  RAISE NOTICE 'PASS: room_fund_transactions cross-org billing_record_id/payment_id blocked and NULLs preserved.';
 
   -- Switch to unprivileged authenticated role acting as Org B owner.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user_b::TEXT, 'role', 'authenticated')::TEXT, true);

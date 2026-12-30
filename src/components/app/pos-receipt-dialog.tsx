@@ -1,8 +1,10 @@
 import { Download, Printer } from "lucide-react";
+import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { buildCode128SvgMarkup } from "@/lib/barcode";
 import { formatShortDate } from "@/lib/billing-dates";
 import { formatNumber, formatPeso } from "@/lib/format";
@@ -27,6 +29,7 @@ export interface PosReceiptData {
   waterLabel: string;
   waterRate: number;
   waterAmount: number;
+  garbageDisposalAmount?: number;
   otherAmount?: number;
   previousBalance: number;
   totalAmountDue: number;
@@ -41,22 +44,27 @@ export interface PosReceiptData {
   referenceNumber?: string;
 }
 
-function buildPrintableHtml(d: PosReceiptData): string {
+type ReceiptPrintLayout = "thermal" | "A4" | "Letter";
+
+function buildPrintableHtml(d: PosReceiptData, layout: ReceiptPrintLayout): string {
   const issued = new Date(d.issuedAt);
   const txDate = issued.toLocaleDateString("en-PH", { timeZone: "Asia/Manila" });
   const txTime = issued.toLocaleTimeString("en-PH", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
   const barcodeSvg = buildCode128SvgMarkup(d.receiptNumber, 40);
   const received = d.amountReceived ?? d.amountPaid;
   const change = d.paymentMethod === "cash" ? (d.changeAmount ?? Math.max(0, received - (d.remainingBeforePayment ?? d.amountPaid))) : 0;
+  const pageCss = layout === "thermal" ? "" : `@page { size: ${layout}; margin: 14mm; }`;
+  const sheetMaxWidth = layout === "thermal" ? "420px" : "680px";
 
   return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Receipt ${d.receiptNumber}</title>
+  <title>Official Receipt ${d.receiptNumber}</title>
   <style>
+    ${pageCss}
     body { font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif; color: #0f172a; margin: 0; padding: 24px; background: #fff; }
-    .sheet { max-width: 420px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 20px; }
+    .sheet { max-width: ${sheetMaxWidth}; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 20px; }
     .center { text-align: center; }
     .muted { color: #64748b; font-size: 12px; }
     .title { font-size: 16px; font-weight: 800; margin: 0 0 2px; }
@@ -74,7 +82,7 @@ function buildPrintableHtml(d: PosReceiptData): string {
   <div class="sheet">
     ${d.isVoid ? `<div class="void">*** VOIDED RECEIPT ***</div>` : ""}
     <div class="center">
-      <p class="subtitle">ABL BOARDING HOUSE MANAGEMENT SYSTEM</p>
+      <p class="subtitle">OFFICIAL PAYMENT RECEIPT</p>
       <p class="title">${d.boardingHouseName}</p>
       ${d.boardingHouseAddress ? `<p class="muted">${d.boardingHouseAddress}</p>` : ""}
       ${d.boardingHouseMobile ? `<p class="muted">${d.boardingHouseMobile}</p>` : ""}
@@ -91,6 +99,7 @@ function buildPrintableHtml(d: PosReceiptData): string {
     <div class="row"><span>Monthly Rent</span><span>${formatPeso(d.rentAmount)}</span></div>
     <div class="row"><span>Electricity (${formatNumber(d.electricityKwh)} kWh @ ${formatPeso(d.electricityRate)})</span><span>${formatPeso(d.electricityAmount)}</span></div>
     <div class="row"><span>Water (${d.waterLabel})</span><span>${formatPeso(d.waterAmount)}</span></div>
+    ${(d.garbageDisposalAmount ?? 0) > 0 ? `<div class="row"><span>Garbage Disposal</span><span>${formatPeso(d.garbageDisposalAmount ?? 0)}</span></div>` : ""}
     ${(d.otherAmount ?? 0) !== 0 ? `<div class="row"><span>Internet / Other Charges</span><span>${formatPeso(d.otherAmount ?? 0)}</span></div>` : ""}
     <div class="row"><span>Previous Balance</span><span>${formatPeso(d.previousBalance)}</span></div>
     <div class="divider"></div>
@@ -123,15 +132,17 @@ export function PosReceiptDialog({
   onOpenChange: (open: boolean) => void;
   receipt: PosReceiptData | null;
 }) {
+  const [printLayout, setPrintLayout] = useState<ReceiptPrintLayout>("thermal");
+
   function openPrintWindow() {
     if (!receipt) return;
-    const win = window.open("", "_blank", "width=520,height=780");
+    const win = window.open("", "_blank", "width=760,height=820");
     if (!win) {
       window.print();
       return;
     }
     win.document.open();
-    win.document.write(buildPrintableHtml(receipt));
+    win.document.write(buildPrintableHtml(receipt, printLayout));
     win.document.close();
   }
 
@@ -159,7 +170,7 @@ export function PosReceiptDialog({
             <div className="rounded-lg border border-border bg-card p-4 text-xs sm:text-sm">
               <div className="border-b border-dashed border-border pb-3 text-center">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-primary">
-                  ABL BOARDING HOUSE MANAGEMENT SYSTEM
+                  OFFICIAL PAYMENT RECEIPT
                 </p>
                 <p className="text-base font-extrabold">{receipt.boardingHouseName}</p>
                 {receipt.boardingHouseAddress && (
@@ -225,6 +236,12 @@ export function PosReceiptDialog({
                   <span className="text-muted-foreground">Water ({receipt.waterLabel})</span>
                   <span>{formatPeso(receipt.waterAmount)}</span>
                 </div>
+                {(receipt.garbageDisposalAmount ?? 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Garbage Disposal</span>
+                    <span>{formatPeso(receipt.garbageDisposalAmount ?? 0)}</span>
+                  </div>
+                )}
                 {(receipt.otherAmount ?? 0) !== 0 && (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Internet / Other</span>
@@ -299,7 +316,17 @@ export function PosReceiptDialog({
               )}
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={printLayout} onValueChange={(v) => setPrintLayout(v as ReceiptPrintLayout)}>
+                <SelectTrigger className="h-9 w-28 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="thermal">Thermal</SelectItem>
+                  <SelectItem value="A4">A4</SelectItem>
+                  <SelectItem value="Letter">Letter</SelectItem>
+                </SelectContent>
+              </Select>
               <Button type="button" variant="outline" className="flex-1" onClick={openPrintWindow}>
                 <Printer className="mr-1.5 size-4" /> Print Receipt
               </Button>

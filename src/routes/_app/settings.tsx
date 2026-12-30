@@ -4,6 +4,7 @@ import { MessageSquare, QrCode, Save, Send, Trash2, Upload } from "lucide-react"
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { PricingAdjustmentsCard } from "@/components/app/pricing-adjustments-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -286,7 +287,8 @@ function SettingsPage() {
   const normalizedDisplay = normalizePhMobile(ownerMobile);
 
   return (
-    <form onSubmit={handleSubmit} className="mx-auto max-w-4xl space-y-6">
+    <div className="mx-auto max-w-4xl space-y-6">
+      <form onSubmit={handleSubmit} className="space-y-6">
       {/* Boarding House Information */}
       <Card>
         <CardHeader>
@@ -625,6 +627,10 @@ function SettingsPage() {
           {saveMutation.isPending ? "Saving..." : "Save Settings"}
         </Button>
       </div>
-    </form>
+      </form>
+
+      {/* Dynamic Pricing Adjustments */}
+      <PricingAdjustmentsCard />
+    </div>
   );
 }

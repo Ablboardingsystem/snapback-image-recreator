@@ -1,8 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Calculator, Pencil, Plus, Wallet } from "lucide-react";
+import { AlertTriangle, Calculator, Pencil, Plus, Printer, Wallet } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import {
+  BillingSummaryPrintDialog,
+  type BillingSummaryPrintData,
+} from "@/components/app/billing-summary-print-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,8 +22,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { supabase } from "@/integrations/supabase/client";
 import { formatShortDate } from "@/lib/billing-dates";
 import { formatNumber, formatPeso, manilaTodayIso } from "@/lib/format";
+import type { GcashSettings } from "@/lib/gcash-settings";
 import {
   buildRoomAccountComputedState,
   fetchRoomAccountBundle,
@@ -82,11 +88,21 @@ export function RoomRentalAccountDialog({
   const [txDate, setTxDate] = useState(manilaTodayIso);
   const [txBillId, setTxBillId] = useState("");
   const [txNotes, setTxNotes] = useState("");
+  const [printStatement, setPrintStatement] = useState<BillingSummaryPrintData | null>(null);
 
   const bundleQuery = useQuery({
     queryKey: ["room-rental-account", roomId],
     enabled: Boolean(roomId && open),
     queryFn: () => fetchRoomAccountBundle(roomId!),
+  });
+
+  const settingsQuery = useQuery({
+    queryKey: ["system-settings"],
+    enabled: open,
+    queryFn: async () => {
+      const { data } = await supabase.from("system_settings").select("*").limit(1).maybeSingle();
+      return data;
+    },
   });
 
   const computed = useMemo(() => {
@@ -627,21 +643,81 @@ export function RoomRentalAccountDialog({
                     <Calculator className="size-4 text-primary" />
                     <span>Inspect Billing Cycle</span>
                   </div>
-                  <Select
-                    value={String(computed.billingSummary.activeRow?.monthNumber ?? 1)}
-                    onValueChange={(v) => setSelectedMonth(Number(v))}
-                  >
-                    <SelectTrigger className="w-64">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {computed.ledgerRows.map((r) => (
-                        <SelectItem key={r.monthNumber} value={String(r.monthNumber)}>
-                          Month {r.monthNumber}: {r.periodLabel}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={String(computed.billingSummary.activeRow?.monthNumber ?? 1)}
+                      onValueChange={(v) => setSelectedMonth(Number(v))}
+                    >
+                      <SelectTrigger className="w-64">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {computed.ledgerRows.map((r) => (
+                          <SelectItem key={r.monthNumber} value={String(r.monthNumber)}>
+                            Month {r.monthNumber}: {r.periodLabel}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {computed.billingSummary.activeRow && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const r = computed.billingSummary.activeRow!;
+                          const matchedRow = computed.ledgerRows.find(
+                            (x) => x.monthNumber === r.monthNumber,
+                          );
+                          const s = settingsQuery.data;
+                          const g = (s ?? {}) as unknown as Partial<GcashSettings>;
+                          const refNum =
+                            matchedRow?.billNumber ??
+                            `STMT-${bundle.room.room_number.replace(/\s+/g, "").toUpperCase()}-M${r.monthNumber}`;
+                          setPrintStatement({
+                            billNumber: refNum,
+                            issuedAt: new Date().toISOString(),
+                            billingPeriodLabel: r.periodLabel,
+                            coverageMonth: r.coverageMonth,
+                            roomNumber: bundle.room.room_number,
+                            renterName: assign?.renters?.full_name ?? "Renter",
+                            ...(assign?.renters?.mobile ? { renterMobile: assign.renters.mobile } : {}),
+                            ...(assign?.start_date ? { moveInDate: assign.start_date } : {}),
+                            dueDate: r.dueDate,
+                            boardingHouseName: s?.boarding_house_name ?? "ABL Boarding House",
+                            ...(s?.address ? { boardingHouseAddress: s.address } : {}),
+                            ...(s?.owner_mobile ? { boardingHouseMobile: s.owner_mobile } : {}),
+                            ...(s?.receipt_footer ? { receiptFooter: s.receipt_footer } : {}),
+                            meterStart: r.meterStart,
+                            meterEnd: r.meterEnd,
+                            kwhUsed: r.kwhUsed,
+                            meterNotYetRead: r.meterNotYetRead,
+                            headsCount: r.headsCount,
+                            rentAmount: r.rentalAmount,
+                            electricityRate: r.costElectric,
+                            electricityAmount: r.electricityAmount,
+                            waterRate: r.costWater,
+                            waterAmount: r.waterAmount,
+                            garbageDisposalRate: r.costGarbageDisposal,
+                            garbageDisposalAmount: r.garbageDisposalAmount,
+                            otherAmount: r.otherCharges,
+                            previousBalance: 0,
+                            totalCharges: r.totalCharges,
+                            totalDue: r.totalDue,
+                            totalPaid: r.totalPaid,
+                            remainingBalance: r.balanceDue,
+                            paymentStatus: r.billingStatus,
+                            gcashEnabled: Boolean(g.gcash_enabled),
+                            ...(g.gcash_account_name ? { gcashAccountName: g.gcash_account_name } : {}),
+                            ...(g.gcash_mobile_number ? { gcashMobileNumber: g.gcash_mobile_number } : {}),
+                            ...(g.gcash_qr_path ? { gcashQrPath: g.gcash_qr_path } : {}),
+                          });
+                        }}
+                      >
+                        <Printer className="mr-1.5 size-4" /> Print Billing Summary
+                      </Button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -795,6 +871,12 @@ export function RoomRentalAccountDialog({
           </Tabs>
         )}
       </DialogContent>
+
+      <BillingSummaryPrintDialog
+        open={Boolean(printStatement)}
+        onOpenChange={(o) => !o && setPrintStatement(null)}
+        statement={printStatement}
+      />
     </Dialog>
   );
 }

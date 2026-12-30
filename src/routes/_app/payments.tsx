@@ -101,30 +101,83 @@ function PaymentsPage() {
   const billsQuery = useQuery({
     queryKey: ["all-bills-for-payments"],
     queryFn: async () => {
-      const { data, error } = await supabase
+      const db = supabase as unknown as { from: (t: string) => ReturnType<typeof supabase.from> };
+      const { data, error } = await db
         .from("billing_records")
         .select(
-          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, renters(full_name, mobile), rooms(room_number), room_assignments(start_date), billing_items(item_type, quantity, unit_price, amount)",
+          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, renters(full_name, mobile), rooms(room_number), room_assignments(start_date), billing_items(item_type, quantity, unit_price, amount)",
         )
         .neq("status", "void")
         .order("due_date", { ascending: true });
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        bill_number: string;
+        renter_id: string;
+        room_id: string;
+        billing_period: string;
+        due_date: string | null;
+        rent_amount: number;
+        electricity_amount: number;
+        water_amount: number;
+        garbage_disposal_amount?: number;
+        other_amount: number;
+        previous_balance: number;
+        total_amount: number;
+        amount_paid: number;
+        balance: number | null;
+        status: string;
+        renters: { full_name?: string; mobile?: string } | null;
+        rooms: { room_number?: string } | null;
+        room_assignments: { start_date?: string } | null;
+        billing_items: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+      }>;
     },
   });
 
   const paymentsQuery = useQuery({
     queryKey: ["payments-list"],
     queryFn: async () => {
-      const { data, error } = await supabase
+      const db = supabase as unknown as { from: (t: string) => ReturnType<typeof supabase.from> };
+      const { data, error } = await db
         .from("payments")
         .select(
-          "id, billing_record_id, renter_id, payment_date, amount, method, reference_number, notes, renters(full_name, mobile), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount)), receipts(receipt_number, issued_at, is_void)",
+          "id, billing_record_id, renter_id, payment_date, amount, method, reference_number, notes, renters(full_name, mobile), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, amount_paid, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount)), receipts(receipt_number, issued_at, is_void)",
         )
         .order("payment_date", { ascending: false })
         .limit(100);
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        billing_record_id: string;
+        renter_id: string;
+        payment_date: string;
+        amount: number;
+        method: string;
+        reference_number: string;
+        notes: string;
+        renters: { full_name?: string; mobile?: string } | null;
+        billing_records: {
+          bill_number?: string;
+          billing_period?: string;
+          rent_amount?: number;
+          electricity_amount?: number;
+          water_amount?: number;
+          garbage_disposal_amount?: number;
+          other_amount?: number;
+          previous_balance?: number;
+          total_amount?: number;
+          amount_paid?: number;
+          balance?: number;
+          status?: string;
+          rooms?: { room_number?: string } | null;
+          billing_items?: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+        } | null;
+        receipts:
+          | { receipt_number: string; issued_at: string; is_void: boolean }
+          | Array<{ receipt_number: string; issued_at: string; is_void: boolean }>
+          | null;
+      }>;
     },
   });
 
@@ -147,6 +200,7 @@ function PaymentsPage() {
     rentAmount: number;
     electricityAmount: number;
     waterAmount: number;
+    garbageDisposalAmount?: number;
     otherAmount?: number;
     previousBalance: number;
     totalAmountDue: number;
@@ -179,6 +233,7 @@ function PaymentsPage() {
       waterLabel: waterModeLabel,
       waterRate: Number(s?.water_rate ?? 0),
       waterAmount: params.waterAmount,
+      garbageDisposalAmount: params.garbageDisposalAmount ?? 0,
       otherAmount: params.otherAmount ?? 0,
       previousBalance: params.previousBalance,
       totalAmountDue: params.totalAmountDue,
@@ -308,6 +363,7 @@ function PaymentsPage() {
         rentAmount: Number(bill.rent_amount),
         electricityAmount: Number(bill.electricity_amount),
         waterAmount: Number(bill.water_amount),
+        garbageDisposalAmount: Number((bill as unknown as { garbage_disposal_amount?: number }).garbage_disposal_amount ?? 0),
         otherAmount: Number(bill.other_amount ?? 0),
         previousBalance: Number(bill.previous_balance),
         totalAmountDue: totalDue,
@@ -466,6 +522,7 @@ function PaymentsPage() {
       rent_amount?: number;
       electricity_amount?: number;
       water_amount?: number;
+      garbage_disposal_amount?: number;
       other_amount?: number;
       previous_balance?: number;
       total_amount?: number;
@@ -491,6 +548,7 @@ function PaymentsPage() {
         rentAmount: Number(b?.rent_amount ?? 0),
         electricityAmount: Number(b?.electricity_amount ?? 0),
         waterAmount: Number(b?.water_amount ?? 0),
+        garbageDisposalAmount: Number(b?.garbage_disposal_amount ?? 0),
         otherAmount: Number(b?.other_amount ?? 0),
         previousBalance: Number(b?.previous_balance ?? 0),
         totalAmountDue: Number(b?.total_amount ?? 0),

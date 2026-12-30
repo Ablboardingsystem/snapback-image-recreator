@@ -26,15 +26,39 @@ function ReceiptsPage() {
   const receiptsQuery = useQuery({
     queryKey: ["receipts-list"],
     queryFn: async () => {
-      const { data, error } = await supabase
+      const db = supabase as unknown as { from: (t: string) => ReturnType<typeof supabase.from> };
+      const { data, error } = await db
         .from("receipts")
         .select(
-          "id, receipt_number, amount, issued_at, is_void, renters(full_name, mobile), payments(method, reference_number), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, previous_balance, total_amount, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount))",
+          "id, receipt_number, amount, issued_at, is_void, renters(full_name, mobile), payments(method, reference_number), billing_records(bill_number, billing_period, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, other_amount, previous_balance, total_amount, balance, status, rooms(room_number), billing_items(item_type, quantity, unit_price, amount))",
         )
         .order("issued_at", { ascending: false })
         .limit(100);
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        receipt_number: string;
+        amount: number;
+        issued_at: string;
+        is_void: boolean;
+        renters: { full_name?: string; mobile?: string } | null;
+        payments: { method?: string; reference_number?: string } | null;
+        billing_records: {
+          bill_number?: string;
+          billing_period?: string;
+          rent_amount?: number;
+          electricity_amount?: number;
+          water_amount?: number;
+          garbage_disposal_amount?: number;
+          other_amount?: number;
+          previous_balance?: number;
+          total_amount?: number;
+          balance?: number;
+          status?: string;
+          rooms?: { room_number?: string } | null;
+          billing_items?: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+        } | null;
+      }>;
     },
   });
 
@@ -68,6 +92,8 @@ function ReceiptsPage() {
       rent_amount?: number;
       electricity_amount?: number;
       water_amount?: number;
+      garbage_disposal_amount?: number;
+      other_amount?: number;
       previous_balance?: number;
       total_amount?: number;
       balance?: number;
@@ -98,6 +124,8 @@ function ReceiptsPage() {
       waterLabel,
       waterRate: Number(s?.water_rate ?? 0),
       waterAmount: Number(bill?.water_amount ?? 0),
+      garbageDisposalAmount: Number(bill?.garbage_disposal_amount ?? 0),
+      otherAmount: Number(bill?.other_amount ?? 0),
       previousBalance: Number(bill?.previous_balance ?? 0),
       totalAmountDue: Number(bill?.total_amount ?? r.amount),
       amountPaid: Number(r.amount),

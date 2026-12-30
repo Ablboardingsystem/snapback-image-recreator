@@ -1,9 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Ban, Check, ChevronsUpDown, FileText, Plus, RotateCcw, Search, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Ban, Check, ChevronsUpDown, FileText, Plus, Printer, RotateCcw, Search, Sparkles, X } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import {
+  BillingSummaryPrintDialog,
+  type BillingSummaryPrintData,
+} from "@/components/app/billing-summary-print-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -44,6 +48,13 @@ import {
   type WaterBillingMode,
 } from "@/lib/billing-engine";
 import { formatNumber, formatPeso, manilaTodayIso } from "@/lib/format";
+import type { GcashSettings } from "@/lib/gcash-settings";
+import {
+  formatCoverageMonth,
+  resolveEffectiveRatesSnapshot,
+  type AppliedRatesSnapshot,
+} from "@/lib/pricing-adjustments";
+import { fetchPricingAdjustments } from "@/lib/pricing-service";
 import {
   DEFAULT_RENTER_PREFS,
   fetchAllRenterPrefs,
@@ -72,9 +83,17 @@ interface PreparedBreakdown {
   roomNumber: string;
   moveInDate: string;
   billingPeriodKey: string;
+  periodStart: string;
+  periodEnd: string;
+  coverageMonth: string;
+  monthNumber: number;
   periodLabel: string;
   dueDate: string;
   occupants: number;
+  headsCount: number;
+  garbageDisposalRate: number;
+  garbageDisposalAmount: number;
+  appliedRates: AppliedRatesSnapshot;
   internetFee: number;
   internetBillingType: "included" | "separate";
   waterMode: WaterBillingMode;
@@ -127,19 +146,52 @@ function BillingPage() {
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "unpaid" | "partial" | "paid" | "overdue" | "void">("all");
+  const [printStatement, setPrintStatement] = useState<BillingSummaryPrintData | null>(null);
 
   const billsQuery = useQuery({
     queryKey: ["billing-records"],
     queryFn: async () => {
-      const { data, error } = await supabase
+      const db = supabase as unknown as { from: (t: string) => ReturnType<typeof supabase.from> };
+      const { data, error } = await db
         .from("billing_records")
         .select(
-          "id, bill_number, renter_id, room_id, billing_period, due_date, rent_amount, electricity_amount, water_amount, previous_balance, other_amount, total_amount, amount_paid, balance, status, renters(full_name), rooms(room_number), room_assignments(start_date)",
+          "id, bill_number, renter_id, room_id, billing_period, due_date, month_number, period_start, period_end, coverage_month, heads_count, rent_amount, electricity_amount, water_amount, garbage_disposal_amount, previous_balance, other_amount, total_amount, amount_paid, balance, meter_start, meter_end, kwh_used, applied_rates, created_at, status, renters(full_name, mobile), rooms(room_number), room_assignments(start_date), billing_items(item_type, quantity, unit_price, amount)",
         )
         .order("created_at", { ascending: false })
         .limit(150);
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as unknown as Array<{
+        id: string;
+        bill_number: string;
+        renter_id: string;
+        room_id: string;
+        billing_period: string;
+        due_date: string | null;
+        month_number?: number | null;
+        period_start?: string | null;
+        period_end?: string | null;
+        coverage_month?: string;
+        heads_count?: number;
+        rent_amount: number;
+        electricity_amount: number;
+        water_amount: number;
+        garbage_disposal_amount?: number;
+        previous_balance: number;
+        other_amount: number;
+        total_amount: number;
+        amount_paid: number;
+        balance: number | null;
+        meter_start?: number | null;
+        meter_end?: number | null;
+        kwh_used?: number | null;
+        applied_rates?: Partial<AppliedRatesSnapshot> | null;
+        created_at?: string;
+        status: string;
+        renters: { full_name?: string; mobile?: string } | null;
+        rooms: { room_number?: string } | null;
+        room_assignments: { start_date?: string } | null;
+        billing_items?: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+      }>;
     },
   });
 
@@ -170,6 +222,10 @@ function BillingPage() {
   const roomWaterPrefsQuery = useQuery({ queryKey: ["room-water-prefs"], queryFn: fetchAllRoomWaterPrefs });
   const waterReadingsQuery = useQuery({ queryKey: ["water-meter-readings"], queryFn: fetchWaterMeterReadings });
   const dismissalsQuery = useQuery({ queryKey: ["billing-dismissals"], queryFn: fetchActiveBillingDismissals });
+  const pricingAdjustmentsQuery = useQuery({
+    queryKey: ["pricing-adjustments"],
+    queryFn: fetchPricingAdjustments,
+  });
 
   const renterPrefsMap = useMemo(() => renterPrefsQuery.data ?? {}, [renterPrefsQuery.data]);
   const roomWaterMap = roomWaterPrefsQuery.data ?? {};
@@ -255,6 +311,26 @@ function BillingPage() {
     const dueIso = targetDueDate;
     const periodInfo = getBillingPeriodForDueDate(dueIso);
     const periodKey = periodInfo.billingPeriodKey;
+
+    // 0. Effective-date pricing snapshot (based on billing period start, never current date)
+    const adjustments = pricingAdjustmentsQuery.data ?? [];
+    const effectiveRates = resolveEffectiveRatesSnapshot({
+      adjustments,
+      effectiveTargetDate: periodInfo.periodStart,
+      fallbackRates: {
+        rental: Number(assign.monthly_rent),
+        electric: Number(s?.electricity_rate ?? 0),
+        water: Number(s?.water_rate ?? 0),
+        garbageDisposal: 0,
+      },
+    });
+    const hasRentalAdj = adjustments.some(
+      (adj) =>
+        adj.status === "active" &&
+        adj.pricing_type.trim().toLowerCase() === "rental" &&
+        adj.effectivity_date <= periodInfo.periodStart,
+    );
+    const effectiveMonthlyRent = hasRentalAdj ? effectiveRates.rental : Number(assign.monthly_rent);
 
     // 1. Check existing non-void bill for this renter, room, and period
     const { data: existingBill } = await supabase
@@ -366,7 +442,7 @@ function BillingPage() {
 
     const defaultPrev = meterReading ? Number(meterReading.previous_reading) : latestClosingReading;
     const defaultCurr = meterReading ? Number(meterReading.current_reading) : latestClosingReading;
-    const defaultRate = Number(meterReading?.rate_per_kwh ?? s?.electricity_rate ?? 0);
+    const defaultRate = Number(meterReading?.rate_per_kwh ?? effectiveRates.electric ?? s?.electricity_rate ?? 0);
 
     if (meterId && newElectricityCharges.length === 0) {
       warnings.push(
@@ -383,6 +459,7 @@ function BillingPage() {
     const effectiveWaterRate =
       renterPrefs.waterRateOverride ??
       roomWater?.waterRate ??
+      effectiveRates.water ??
       Number(s?.water_rate ?? 0);
 
     const activeInRoom = (assignmentsQuery.data ?? []).filter((a) => a.room_id === assign.room_id).length || 1;
@@ -461,21 +538,34 @@ function BillingPage() {
       ratePerKwh: defaultRate,
     });
 
+    const headsCount = Math.max(0, Number(renterPrefs.numberOfOccupants ?? 1));
+    const garbageDisposalRate = Math.max(0, effectiveRates.garbageDisposal);
+    const garbageDisposalAmount = Number((headsCount * garbageDisposalRate).toFixed(2));
+    const monthNumber = (totalPriorBills ?? 0) + 1;
+
     const breakdown = computeMonthlyBillBreakdown({
-      monthlyRent: Number(assign.monthly_rent),
+      monthlyRent: effectiveMonthlyRent,
       electricityKwh: newElectricityCharges.length > 1 ? uninvoicedElecKwh : elecCalc.consumptionKwh,
       electricityRate: defaultRate,
       electricityAmountOverride: newElectricityCharges.length > 1 ? uninvoicedElecTotal : elecCalc.amount,
       waterMode: effectiveWaterMode,
       waterRate: effectiveWaterRate,
       waterAmountOverride,
-      renterOccupants: renterPrefs.numberOfOccupants,
+      renterOccupants: headsCount,
       activeOccupantsInRoom: activeInRoom,
       internetFee: renterPrefs.internetFee,
       internetBillingType: renterPrefs.internetBillingType,
       previousBalance: prevBalanceSum,
       otherAmount: extraOther,
     });
+
+    const appliedRates: AppliedRatesSnapshot = {
+      rental: breakdown.rentAmount,
+      electric: defaultRate,
+      water: effectiveWaterRate,
+      garbageDisposal: garbageDisposalRate,
+      resolvedForDate: periodInfo.periodStart,
+    };
 
     const waterModeLabel = WATER_MODES.find((m) => m.value === effectiveWaterMode)?.label ?? effectiveWaterMode;
     const renterObj = assign.renters as { full_name?: string } | null;
@@ -489,9 +579,17 @@ function BillingPage() {
       roomNumber: roomObj?.room_number ?? "—",
       moveInDate: assign.start_date,
       billingPeriodKey: periodKey,
+      periodStart: periodInfo.periodStart,
+      periodEnd: periodInfo.periodEnd,
+      coverageMonth: formatCoverageMonth(periodInfo.periodStart),
+      monthNumber,
       periodLabel: periodInfo.periodLabel,
       dueDate: periodInfo.dueDate,
-      occupants: renterPrefs.numberOfOccupants,
+      occupants: headsCount,
+      headsCount,
+      garbageDisposalRate,
+      garbageDisposalAmount,
+      appliedRates,
       internetFee: renterPrefs.internetFee,
       internetBillingType: renterPrefs.internetBillingType,
       waterMode: effectiveWaterMode,
@@ -543,8 +641,8 @@ function BillingPage() {
         electricityAmountOverride: elecCalc.amount,
         waterMode: prev.waterMode,
         waterRate: prev.waterRateUsed,
-        waterAmountOverride: prev.waterAmountOverride,
-        renterOccupants: prev.occupants,
+        waterAmountOverride: prev.headsCount === 0 ? 0 : prev.waterAmountOverride,
+        renterOccupants: Math.max(1, prev.headsCount),
         activeOccupantsInRoom: prev.activeOccupantsInRoom,
         internetFee: prev.internetFee,
         internetBillingType: prev.internetBillingType,
@@ -556,6 +654,44 @@ function BillingPage() {
         ...prev,
         electricityCurr: safeCurr,
         electricityRate: safeRate,
+        appliedRates: { ...prev.appliedRates, electric: safeRate },
+        breakdown,
+      };
+    });
+  }
+
+  function updatePreparedHeads(nextHeadsRaw: number) {
+    setPrepared((prev) => {
+      if (!prev) return prev;
+      const headsCount = Number.isFinite(nextHeadsRaw) ? Math.max(0, Math.floor(nextHeadsRaw)) : 0;
+      const garbageDisposalAmount = Number((headsCount * prev.garbageDisposalRate).toFixed(2));
+      const waterOverride =
+        headsCount === 0 && prev.waterMode === "fixed_per_renter" ? 0 : prev.waterAmountOverride;
+      const breakdown = computeMonthlyBillBreakdown({
+        monthlyRent: prev.breakdown.rentAmount,
+        electricityKwh: prev.breakdown.electricityKwh,
+        electricityRate: prev.electricityRate,
+        electricityAmountOverride: prev.breakdown.electricityAmount,
+        waterMode: prev.waterMode,
+        waterRate: prev.waterRateUsed,
+        waterAmountOverride: waterOverride,
+        renterOccupants: Math.max(1, headsCount),
+        activeOccupantsInRoom: prev.activeOccupantsInRoom,
+        internetFee: prev.internetFee,
+        internetBillingType: prev.internetBillingType,
+        previousBalance: prev.breakdown.previousBalance,
+        otherAmount: prev.breakdown.otherAmount,
+      });
+      const waterCalculationNote =
+        prev.waterMode === "fixed_per_renter"
+          ? `${headsCount} head(s) × ${formatPeso(prev.waterRateUsed)}/head`
+          : prev.waterCalculationNote;
+      return {
+        ...prev,
+        occupants: headsCount,
+        headsCount,
+        garbageDisposalAmount,
+        waterCalculationNote,
         breakdown,
       };
     });
@@ -603,6 +739,7 @@ function BillingPage() {
 
       const b = prepared.breakdown;
       const otherCombined = Number((b.internetAmount + b.otherAmount).toFixed(2));
+      const totalWithGarbage = Number((b.totalAmount + prepared.garbageDisposalAmount).toFixed(2));
       const billNumber = `INV-${billingDate.replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
       const { data: inserted, error } = await supabase
@@ -614,15 +751,28 @@ function BillingPage() {
           assignment_id: prepared.assignmentId,
           billing_period: prepared.billingPeriodKey,
           due_date: prepared.dueDate,
+          month_number: prepared.monthNumber,
+          period_start: prepared.periodStart,
+          period_end: prepared.periodEnd,
+          coverage_month: prepared.coverageMonth,
+          heads_count: prepared.headsCount,
           rent_amount: b.rentAmount,
           electricity_amount: b.electricityAmount,
           water_amount: b.waterAmount,
+          garbage_disposal_amount: prepared.garbageDisposalAmount,
           previous_balance: b.previousBalance,
           other_amount: otherCombined,
-          total_amount: b.totalAmount,
+          total_amount: totalWithGarbage,
+          meter_start: prepared.electricityPrev,
+          meter_end: prepared.electricityCurr,
+          kwh_used: b.electricityKwh,
+          applied_rates: {
+            ...prepared.appliedRates,
+            lockedAt: new Date().toISOString(),
+          },
           status: "unpaid",
           notes: notes.trim() || `Billing period: ${prepared.periodLabel}`,
-        })
+        } as Record<string, unknown> as never)
         .select("id, bill_number")
         .single();
 
@@ -669,6 +819,16 @@ function BillingPage() {
         },
       ];
 
+      if (prepared.garbageDisposalAmount > 0) {
+        items.push({
+          billing_record_id: inserted.id,
+          item_type: "other",
+          description: `Garbage Disposal (${prepared.headsCount} head(s) @ ${formatPeso(prepared.garbageDisposalRate)})`,
+          quantity: prepared.headsCount,
+          unit_price: prepared.garbageDisposalRate,
+          amount: prepared.garbageDisposalAmount,
+        });
+      }
       if (b.internetAmount > 0) {
         items.push({
           billing_record_id: inserted.id,
@@ -754,6 +914,7 @@ function BillingPage() {
           continue;
         }
         const b = prep.breakdown;
+        const totalWithGarbage = Number((b.totalAmount + prep.garbageDisposalAmount).toFixed(2));
         const billNumber = `INV-${billingDate.replace(/-/g, "")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
         const { data: inserted, error } = await supabase
           .from("billing_records")
@@ -764,15 +925,28 @@ function BillingPage() {
             assignment_id: prep.assignmentId,
             billing_period: prep.billingPeriodKey,
             due_date: prep.dueDate,
+            month_number: prep.monthNumber,
+            period_start: prep.periodStart,
+            period_end: prep.periodEnd,
+            coverage_month: prep.coverageMonth,
+            heads_count: prep.headsCount,
             rent_amount: b.rentAmount,
             electricity_amount: b.electricityAmount,
             water_amount: b.waterAmount,
+            garbage_disposal_amount: prep.garbageDisposalAmount,
             previous_balance: b.previousBalance,
             other_amount: b.internetAmount,
-            total_amount: b.totalAmount,
+            total_amount: totalWithGarbage,
+            meter_start: prep.electricityPrev,
+            meter_end: prep.electricityCurr,
+            kwh_used: b.electricityKwh,
+            applied_rates: {
+              ...prep.appliedRates,
+              lockedAt: new Date().toISOString(),
+            },
             status: "unpaid",
             notes: `Due-date batch bill (${prep.periodLabel})`,
-          })
+          } as Record<string, unknown> as never)
           .select("id")
           .single();
 
@@ -811,7 +985,18 @@ function BillingPage() {
             amount: b.waterAmount,
           },
         ];
-        if (b.internetAmount > 0) {
+        if (prep.garbageDisposalAmount > 0) {
+          items.push({
+            billing_record_id: inserted.id,
+            item_type: "other",
+            description: `Garbage Disposal (${prep.headsCount} head(s) @ ${formatPeso(prep.garbageDisposalRate)})`,
+            quantity: prep.headsCount,
+            unit_price: prep.garbageDisposalRate,
+            amount: prep.garbageDisposalAmount,
+            meter_reading_id: null,
+          });
+        }
+      if (b.internetAmount > 0) {
           items.push({
             billing_record_id: inserted.id,
             item_type: "other",
@@ -1310,6 +1495,21 @@ function BillingPage() {
                   </span>
                   <span className="font-medium">{formatPeso(prepared.breakdown.waterAmount)}</span>
                 </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <span>Garbage Disposal ({formatPeso(prepared.garbageDisposalRate)}/head)</span>
+                    <Label htmlFor="prep-heads" className="text-xs">Heads:</Label>
+                    <Input
+                      id="prep-heads"
+                      type="number"
+                      min="0"
+                      className="h-7 w-16 text-xs"
+                      value={String(prepared.headsCount)}
+                      onChange={(e) => updatePreparedHeads(Number(e.target.value))}
+                    />
+                  </div>
+                  <span className="font-medium">{formatPeso(prepared.garbageDisposalAmount)}</span>
+                </div>
                 {prepared.outstandingWaterCharges.length > 0 && (
                   <div className="rounded-md border border-sky-500/30 bg-sky-500/5 p-2.5 text-xs space-y-1">
                     <p className="font-semibold text-sky-700 dark:text-sky-300">
@@ -1336,7 +1536,7 @@ function BillingPage() {
 
                 <div className="border-t border-border pt-2 flex justify-between font-semibold">
                   <span>Subtotal (New Cycle Charges)</span>
-                  <span>{formatPeso(prepared.breakdown.subtotalAmount)}</span>
+                  <span>{formatPeso(prepared.breakdown.subtotalAmount + prepared.garbageDisposalAmount)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Previous Outstanding Balance (Includes C & E)</span>
@@ -1344,7 +1544,7 @@ function BillingPage() {
                 </div>
                 <div className="border-t border-border pt-2 flex justify-between text-base font-extrabold text-primary">
                   <span>G. GRAND TOTAL PAYABLE</span>
-                  <span>{formatPeso(prepared.breakdown.totalAmount)}</span>
+                  <span>{formatPeso(prepared.breakdown.totalAmount + prepared.garbageDisposalAmount)}</span>
                 </div>
               </div>
 
@@ -1460,16 +1660,114 @@ function BillingPage() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          {b.status !== "void" && Number(b.amount_paid) === 0 && (
+                          <div className="inline-flex items-center justify-end gap-1">
                             <Button
                               size="icon"
                               variant="ghost"
-                              onClick={() => voidMutation.mutate(b.id)}
-                              title="Void bill"
+                              title="Print Billing Summary"
+                              onClick={() => {
+                                const row = b as unknown as {
+                                  id: string;
+                                  bill_number: string;
+                                  billing_period: string;
+                                  due_date: string | null;
+                                  period_start?: string | null;
+                                  period_end?: string | null;
+                                  coverage_month?: string;
+                                  heads_count?: number;
+                                  rent_amount: number;
+                                  electricity_amount: number;
+                                  water_amount: number;
+                                  garbage_disposal_amount?: number;
+                                  previous_balance: number;
+                                  other_amount: number;
+                                  total_amount: number;
+                                  amount_paid: number;
+                                  balance: number | null;
+                                  meter_start?: number | null;
+                                  meter_end?: number | null;
+                                  kwh_used?: number | null;
+                                  applied_rates?: Partial<AppliedRatesSnapshot> | null;
+                                  created_at?: string;
+                                  status: string;
+                                  renters?: { full_name?: string; mobile?: string } | null;
+                                  rooms?: { room_number?: string } | null;
+                                  room_assignments?: { start_date?: string } | null;
+                                  billing_items?: Array<{ item_type: string; quantity: number; unit_price: number; amount: number }>;
+                                };
+                                const s = settingsQuery.data;
+                                const g = (s ?? {}) as unknown as Partial<GcashSettings>;
+                                const elecItem = row.billing_items?.find((i) => i.item_type === "electricity");
+                                const kwh = row.kwh_used ?? (elecItem ? Number(elecItem.quantity) : null);
+                                const elecRate = Number(row.applied_rates?.electric ?? elecItem?.unit_price ?? s?.electricity_rate ?? 0);
+                                const heads = Number(row.heads_count ?? 1);
+                                const garbageAmt = Number(row.garbage_disposal_amount ?? 0);
+                                const waterRate = Number(row.applied_rates?.water ?? (heads > 0 ? Number(row.water_amount) / heads : 0));
+                                const garbageRate = Number(row.applied_rates?.garbageDisposal ?? (heads > 0 ? garbageAmt / heads : 0));
+                                const totalCharges =
+                                  Number(row.electricity_amount) +
+                                  Number(row.water_amount) +
+                                  garbageAmt +
+                                  Number(row.other_amount ?? 0);
+                                const remBal = Math.max(0, Number(row.balance ?? Number(row.total_amount) - Number(row.amount_paid)));
+                                const periodLabel =
+                                  row.period_start && row.period_end
+                                    ? `${formatShortDate(row.period_start)} – ${formatShortDate(row.period_end)}`
+                                    : formatShortDate(row.billing_period);
+
+                                setPrintStatement({
+                                  billNumber: row.bill_number,
+                                  issuedAt: row.created_at ?? new Date().toISOString(),
+                                  billingPeriodLabel: periodLabel,
+                                  coverageMonth: row.coverage_month || formatCoverageMonth(row.period_start || row.billing_period),
+                                  roomNumber: row.rooms?.room_number ?? "—",
+                                  renterName: row.renters?.full_name ?? "Renter",
+                                  ...(row.renters?.mobile ? { renterMobile: row.renters.mobile } : {}),
+                                  ...(row.room_assignments?.start_date ? { moveInDate: row.room_assignments.start_date } : {}),
+                                  ...(row.due_date ? { dueDate: row.due_date } : {}),
+                                  boardingHouseName: s?.boarding_house_name ?? "ABL Boarding House",
+                                  ...(s?.address ? { boardingHouseAddress: s.address } : {}),
+                                  ...(s?.owner_mobile ? { boardingHouseMobile: s.owner_mobile } : {}),
+                                  ...(s?.receipt_footer ? { receiptFooter: s.receipt_footer } : {}),
+                                  meterStart: row.meter_start ?? null,
+                                  meterEnd: row.meter_end ?? null,
+                                  kwhUsed: kwh,
+                                  meterNotYetRead: kwh === null && Number(row.electricity_amount) === 0,
+                                  headsCount: heads,
+                                  rentAmount: Number(row.rent_amount),
+                                  electricityRate: elecRate,
+                                  electricityAmount: Number(row.electricity_amount),
+                                  waterRate,
+                                  waterAmount: Number(row.water_amount),
+                                  garbageDisposalRate: garbageRate,
+                                  garbageDisposalAmount: garbageAmt,
+                                  otherAmount: Number(row.other_amount ?? 0),
+                                  previousBalance: Number(row.previous_balance ?? 0),
+                                  totalCharges,
+                                  totalDue: Number(row.total_amount),
+                                  totalPaid: Number(row.amount_paid),
+                                  remainingBalance: remBal,
+                                  paymentStatus: st.label,
+                                  gcashEnabled: Boolean(g.gcash_enabled),
+                                  ...(g.gcash_account_name ? { gcashAccountName: g.gcash_account_name } : {}),
+                                  ...(g.gcash_mobile_number ? { gcashMobileNumber: g.gcash_mobile_number } : {}),
+                                  ...(g.gcash_qr_path ? { gcashQrPath: g.gcash_qr_path } : {}),
+                                });
+                              }}
                             >
-                              <Ban className="size-4 text-destructive" />
+                              <Printer className="size-4" />
                             </Button>
-                          )}
+                            {b.status !== "void" && Number(b.amount_paid) === 0 && (
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                onClick={() => voidMutation.mutate(b.id)}
+                                title="Void bill"
+                              >
+                                <Ban className="size-4 text-destructive" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     );
@@ -1567,6 +1865,12 @@ function BillingPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <BillingSummaryPrintDialog
+        open={Boolean(printStatement)}
+        onOpenChange={(o) => !o && setPrintStatement(null)}
+        statement={printStatement}
+      />
     </div>
   );
 }

@@ -44,6 +44,35 @@ async function hmacSha256Hex(secret: string, payload: string): Promise<string> {
     .join("");
 }
 
+function buildCanonicalLicensePayload(params: {
+  licenseKeyHash: string;
+  registeredEmail: string;
+  licenseType: string;
+  expiresAt: string | null | undefined;
+}): string {
+  const email = params.registeredEmail.trim().toLowerCase();
+  if (params.licenseType === "lifetime" || !params.expiresAt) {
+    return `${params.licenseKeyHash}|${email}|${params.licenseType}|LIFETIME`;
+  }
+  const parsedExpiry = new Date(params.expiresAt);
+  if (Number.isNaN(parsedExpiry.getTime())) {
+    throw new Error("Invalid license expiration timestamp.");
+  }
+  return `${params.licenseKeyHash}|${email}|${params.licenseType}|${parsedExpiry.toISOString()}`;
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a.trim().toLowerCase());
+  const bBytes = enc.encode(b.trim().toLowerCase());
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i]! ^ bBytes[i]!;
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json(405, { error: "Method not allowed" });
@@ -109,9 +138,26 @@ Deno.serve(async (req) => {
   }
 
   // Verify HMAC signature against canonical payload.
-  const canonicalPayload = `${license.license_key_hash}|${String(license.registered_email).toLowerCase()}|${license.license_type}|${license.expires_at ?? "LIFETIME"}`;
+  let canonicalPayload: string;
+  try {
+    canonicalPayload = buildCanonicalLicensePayload({
+      licenseKeyHash: String(license.license_key_hash),
+      registeredEmail: String(license.registered_email),
+      licenseType: String(license.license_type),
+      expiresAt: license.expires_at,
+    });
+  } catch {
+    await adminClient.from("license_activations").insert({
+      license_id: license.id,
+      organization_id: membership.organization_id,
+      attempted_email: userEmail,
+      result: "invalid_key",
+      error_message: "Invalid license expiration timestamp.",
+    });
+    return json(403, { error: "License key authenticity could not be verified." });
+  }
   const expectedSig = await hmacSha256Hex(signingSecret, canonicalPayload);
-  if (expectedSig !== license.license_signature) {
+  if (!timingSafeEqualHex(expectedSig, String(license.license_signature ?? ""))) {
     await adminClient.from("license_activations").insert({
       license_id: license.id,
       organization_id: membership.organization_id,

@@ -190,3 +190,156 @@ describe("Phase 6 — Editable Payment Series", () => {
     expect(unchanged.was_edited).toBe(false);
   });
 });
+
+describe("Phase 6 — Edge Function HMAC Canonical Payload & Constant-Time Verification", () => {
+  const SECRET = "test-signing-secret-for-unit-tests-only-not-real-0123456789";
+  const KEY_HASH = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const EMAIL = "owner@sunrise.ph";
+
+  // Mirrors supabase/functions/license-activate/index.ts
+  function buildCanonicalLicensePayload(params: {
+    licenseKeyHash: string;
+    registeredEmail: string;
+    licenseType: string;
+    expiresAt: string | null | undefined;
+  }): string {
+    const email = params.registeredEmail.trim().toLowerCase();
+    if (params.licenseType === "lifetime" || !params.expiresAt) {
+      return `${params.licenseKeyHash}|${email}|${params.licenseType}|LIFETIME`;
+    }
+    const parsedExpiry = new Date(params.expiresAt);
+    if (Number.isNaN(parsedExpiry.getTime())) {
+      throw new Error("Invalid license expiration timestamp.");
+    }
+    return `${params.licenseKeyHash}|${email}|${params.licenseType}|${parsedExpiry.toISOString()}`;
+  }
+
+  function timingSafeEqualHex(a: string, b: string): boolean {
+    const enc = new TextEncoder();
+    const aBytes = enc.encode(a.trim().toLowerCase());
+    const bBytes = enc.encode(b.trim().toLowerCase());
+    if (aBytes.length !== bBytes.length) return false;
+    let diff = 0;
+    for (let i = 0; i < aBytes.length; i++) {
+      diff |= aBytes[i]! ^ bBytes[i]!;
+    }
+    return diff === 0;
+  }
+
+  async function sign(secret: string, payload: string): Promise<string> {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payload));
+    return Array.from(new Uint8Array(sig))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
+  it("verifies one_year signature with ISO timestamp ending in Z", async () => {
+    const issuedExpiry = "2027-12-30T06:28:00.123Z";
+    const adminPayload = `${KEY_HASH}|${EMAIL}|one_year|${issuedExpiry}`;
+    const issuedSig = await sign(SECRET, adminPayload);
+
+    const activatePayload = buildCanonicalLicensePayload({
+      licenseKeyHash: KEY_HASH,
+      registeredEmail: "OWNER@sunrise.ph",
+      licenseType: "one_year",
+      expiresAt: issuedExpiry,
+    });
+    const expectedSig = await sign(SECRET, activatePayload);
+
+    expect(activatePayload).toBe(adminPayload);
+    expect(timingSafeEqualHex(expectedSig, issuedSig)).toBe(true);
+  });
+
+  it("verifies one_year signature when Postgres returns +00:00 offset", async () => {
+    const issuedExpiry = "2027-12-30T06:28:00.123Z";
+    const adminPayload = `${KEY_HASH}|${EMAIL}|one_year|${issuedExpiry}`;
+    const issuedSig = await sign(SECRET, adminPayload);
+
+    const activatePayload = buildCanonicalLicensePayload({
+      licenseKeyHash: KEY_HASH,
+      registeredEmail: EMAIL,
+      licenseType: "one_year",
+      expiresAt: "2027-12-30T06:28:00.123+00:00",
+    });
+    const expectedSig = await sign(SECRET, activatePayload);
+
+    expect(activatePayload).toBe(adminPayload);
+    expect(timingSafeEqualHex(expectedSig, issuedSig)).toBe(true);
+  });
+
+  it("verifies one_year signature with different fractional-second precision", async () => {
+    const issuedExpiry = "2027-12-30T06:28:00.123Z";
+    const adminPayload = `${KEY_HASH}|${EMAIL}|one_year|${issuedExpiry}`;
+    const issuedSig = await sign(SECRET, adminPayload);
+
+    const microsecondPayload = buildCanonicalLicensePayload({
+      licenseKeyHash: KEY_HASH,
+      registeredEmail: EMAIL,
+      licenseType: "one_year",
+      expiresAt: "2027-12-30T06:28:00.123000+00:00",
+    });
+    expect(microsecondPayload).toBe(adminPayload);
+    expect(timingSafeEqualHex(await sign(SECRET, microsecondPayload), issuedSig)).toBe(true);
+
+    const wholeSecondAdmin = `${KEY_HASH}|${EMAIL}|one_year|2027-12-30T06:28:00.000Z`;
+    const wholeSecondSig = await sign(SECRET, wholeSecondAdmin);
+    const wholeSecondDb = buildCanonicalLicensePayload({
+      licenseKeyHash: KEY_HASH,
+      registeredEmail: EMAIL,
+      licenseType: "one_year",
+      expiresAt: "2027-12-30T06:28:00+00:00",
+    });
+    expect(wholeSecondDb).toBe(wholeSecondAdmin);
+    expect(timingSafeEqualHex(await sign(SECRET, wholeSecondDb), wholeSecondSig)).toBe(true);
+  });
+
+  it("preserves lifetime license verification behavior", async () => {
+    const adminPayload = `${KEY_HASH}|${EMAIL}|lifetime|LIFETIME`;
+    const issuedSig = await sign(SECRET, adminPayload);
+
+    const activatePayload = buildCanonicalLicensePayload({
+      licenseKeyHash: KEY_HASH,
+      registeredEmail: EMAIL,
+      licenseType: "lifetime",
+      expiresAt: null,
+    });
+    expect(activatePayload).toBe(adminPayload);
+    expect(timingSafeEqualHex(await sign(SECRET, activatePayload), issuedSig)).toBe(true);
+  });
+
+  it("rejects invalid, tampered, and mismatched-length signatures", async () => {
+    const payload = buildCanonicalLicensePayload({
+      licenseKeyHash: KEY_HASH,
+      registeredEmail: EMAIL,
+      licenseType: "one_year",
+      expiresAt: "2027-12-30T06:28:00.123Z",
+    });
+    const validSig = await sign(SECRET, payload);
+    const wrongSecretSig = await sign("different-secret", payload);
+    const tamperedSig = `${validSig.slice(0, -1)}${validSig.endsWith("0") ? "1" : "0"}`;
+
+    expect(timingSafeEqualHex(validSig, wrongSecretSig)).toBe(false);
+    expect(timingSafeEqualHex(validSig, tamperedSig)).toBe(false);
+    expect(timingSafeEqualHex(validSig, validSig.slice(0, -2))).toBe(false);
+    expect(timingSafeEqualHex(validSig, "")).toBe(false);
+  });
+
+  it("throws on malformed expiration timestamp", () => {
+    expect(() =>
+      buildCanonicalLicensePayload({
+        licenseKeyHash: KEY_HASH,
+        registeredEmail: EMAIL,
+        licenseType: "one_year",
+        expiresAt: "not-a-valid-date",
+      }),
+    ).toThrow("Invalid license expiration timestamp.");
+  });
+});

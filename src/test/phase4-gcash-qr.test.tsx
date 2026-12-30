@@ -42,28 +42,40 @@ vi.mock("@/integrations/supabase/client", () => ({
 }));
 
 import {
+  assertGcashQrPathAllowed,
   buildGcashQrStoragePath,
   createGcashQrSignedUrl,
   gcashSettingsSchema,
+  isLegacyGcashQrPath,
   MAX_GCASH_QR_BYTES,
   removeGcashQrImage,
   uploadGcashQrImage,
   validateGcashQrFile,
 } from "@/lib/gcash-settings";
 
-describe("Phase 4: GCash QR Storage, Security & Signed URLs", () => {
+const ORG_A = "org-aaaa-1111";
+const ORG_B = "org-bbbb-2222";
+
+describe("Phase 4 & 6: GCash QR Multi-Tenant Storage, Security & Signed URLs", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetSession.mockResolvedValue({
       data: { session: { user: { id: "owner-1" } } },
       error: null,
     });
-    mockRpc.mockResolvedValue({ data: true, error: null });
+    mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === "current_organization_id") return { data: ORG_A, error: null };
+      if (fn === "get_access_status") return { data: { state: "trial_active" }, error: null };
+      if (fn === "has_role") return { data: true, error: null };
+      return { data: null, error: null };
+    });
     mockUpload.mockResolvedValue({ error: null });
     mockRemove.mockResolvedValue({ error: null });
     mockUpdateEq.mockResolvedValue({ error: null });
     mockCreateSignedUrl.mockResolvedValue({
-      data: { signedUrl: "https://example.supabase.co/storage/v1/object/sign/payment-qr-codes/qr/test.png?token=abc" },
+      data: {
+        signedUrl: `https://example.supabase.co/storage/v1/object/sign/payment-qr-codes/${ORG_A}/test.png?token=abc`,
+      },
       error: null,
     });
   });
@@ -83,14 +95,14 @@ describe("Phase 4: GCash QR Storage, Security & Signed URLs", () => {
     ).toThrow(/5 MB or smaller/i);
   });
 
-  it("generates authorized signed URLs without using getPublicUrl", async () => {
-    const url = await createGcashQrSignedUrl("qr/123-gcash.png", 1800);
-    expect(mockCreateSignedUrl).toHaveBeenCalledWith("qr/123-gcash.png", 1800);
+  it("generates authorized signed URLs for org-scoped paths without using getPublicUrl", async () => {
+    const url = await createGcashQrSignedUrl(`${ORG_A}/123-gcash.png`, 1800);
+    expect(mockCreateSignedUrl).toHaveBeenCalledWith(`${ORG_A}/123-gcash.png`, 1800);
     expect(url).toContain("token=abc");
     expect(await createGcashQrSignedUrl("")).toBeNull();
   });
 
-  it("uploads new QR, updates system_settings, and deletes previous QR only after DB update succeeds", async () => {
+  it("uploads new QR to ${orgId}/${filename}, updates system_settings, and deletes previous org QR only after DB update succeeds", async () => {
     const callOrder: string[] = [];
     mockUpload.mockImplementation(async () => {
       callOrder.push("upload");
@@ -109,12 +121,12 @@ describe("Phase 4: GCash QR Storage, Security & Signed URLs", () => {
     const res = await uploadGcashQrImage({
       file,
       settingsId: "settings-1",
-      previousQrPath: "qr/old-qr.png",
+      previousQrPath: `${ORG_A}/old-qr.png`,
     });
 
     expect(callOrder).toEqual(["upload", "db_update", "delete_old"]);
-    expect(mockRemove).toHaveBeenCalledWith(["qr/old-qr.png"]);
-    expect(res.path).toMatch(/^qr\/\d+-new-qr\.png$/);
+    expect(mockRemove).toHaveBeenCalledWith([`${ORG_A}/old-qr.png`]);
+    expect(res.path).toMatch(new RegExp(`^${ORG_A}/\\d+-new-qr\\.png$`));
     expect(res.signedUrl).toContain("token=abc");
   });
 
@@ -126,18 +138,23 @@ describe("Phase 4: GCash QR Storage, Security & Signed URLs", () => {
       uploadGcashQrImage({
         file,
         settingsId: "settings-1",
-        previousQrPath: "qr/old-qr.png",
+        previousQrPath: `${ORG_A}/old-qr.png`,
       }),
     ).rejects.toThrow("DB failure");
 
     expect(mockRemove).toHaveBeenCalledTimes(1);
     const removedPaths = mockRemove.mock.calls[0]?.[0] as string[];
-    expect(removedPaths[0]).toMatch(/new-qr\.png$/);
-    expect(removedPaths[0]).not.toBe("qr/old-qr.png");
+    expect(removedPaths[0]).toMatch(new RegExp(`^${ORG_A}/\\d+-new-qr\\.png$`));
+    expect(removedPaths[0]).not.toBe(`${ORG_A}/old-qr.png`);
   });
 
   it("rejects non-owner users from uploading or removing QR images", async () => {
-    mockRpc.mockResolvedValue({ data: false, error: null });
+    mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === "current_organization_id") return { data: ORG_A, error: null };
+      if (fn === "get_access_status") return { data: { state: "trial_active" }, error: null };
+      if (fn === "has_role") return { data: false, error: null };
+      return { data: null, error: null };
+    });
     const file = new File(["qr-bytes"], "qr.png", { type: "image/png" });
 
     await expect(
@@ -145,31 +162,95 @@ describe("Phase 4: GCash QR Storage, Security & Signed URLs", () => {
     ).rejects.toThrow(/Only the boarding house owner/i);
 
     await expect(
-      removeGcashQrImage({ settingsId: "settings-1", currentQrPath: "qr/test.png" }),
+      removeGcashQrImage({ settingsId: "settings-1", currentQrPath: `${ORG_A}/test.png` }),
     ).rejects.toThrow(/Only the boarding house owner/i);
 
     expect(mockUpload).not.toHaveBeenCalled();
     expect(mockRemove).not.toHaveBeenCalled();
   });
 
-  it("clears system_settings.gcash_qr_path and removes QR object on removeGcashQrImage", async () => {
-    await removeGcashQrImage({
-      settingsId: "settings-1",
-      currentQrPath: "qr/test.png",
-    });
-    expect(mockUpdate).toHaveBeenCalledWith({ gcash_qr_path: "" });
-    expect(mockRemove).toHaveBeenCalledWith(["qr/test.png"]);
+  it("blocks Organization A from reading, replacing, or deleting Organization B's QR file", async () => {
+    const file = new File(["qr-bytes"], "new.png", { type: "image/png" });
+
+    await expect(createGcashQrSignedUrl(`${ORG_B}/their-qr.png`)).rejects.toThrow(/another organization/i);
+    await expect(
+      uploadGcashQrImage({ file, settingsId: "settings-1", previousQrPath: `${ORG_B}/their-qr.png` }),
+    ).rejects.toThrow(/another organization/i);
+    await expect(
+      removeGcashQrImage({ settingsId: "settings-1", currentQrPath: `${ORG_B}/their-qr.png` }),
+    ).rejects.toThrow(/another organization/i);
+
+    expect(mockCreateSignedUrl).not.toHaveBeenCalled();
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(mockRemove).not.toHaveBeenCalled();
   });
 
-  it("validates GCash settings schema and safe storage path", () => {
-    const path = buildGcashQrStoragePath("ABL GCash QR.jpg", 1700000000000);
-    expect(path).toBe("qr/1700000000000-abl-gcash-qr.jpg");
+  it("preserves legacy root-level and qr/ path access for the legacy Owner only", async () => {
+    expect(isLegacyGcashQrPath("gcash-root.png")).toBe(true);
+    expect(isLegacyGcashQrPath("qr/123-gcash.png")).toBe(true);
+    expect(isLegacyGcashQrPath(`${ORG_A}/123-gcash.png`)).toBe(false);
+
+    // Non-legacy org A is blocked from legacy files
+    await expect(createGcashQrSignedUrl("gcash-root.png")).rejects.toThrow(/legacy GCash QR/i);
+    await expect(createGcashQrSignedUrl("qr/123-gcash.png")).rejects.toThrow(/legacy GCash QR/i);
+    await expect(
+      removeGcashQrImage({ settingsId: "settings-1", currentQrPath: "gcash-root.png" }),
+    ).rejects.toThrow(/legacy GCash QR/i);
+
+    // Legacy owner is allowed to read and remove legacy root / qr/ files
+    mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === "current_organization_id") return { data: ORG_A, error: null };
+      if (fn === "get_access_status") return { data: { state: "legacy_owner" }, error: null };
+      if (fn === "has_role") return { data: true, error: null };
+      return { data: null, error: null };
+    });
+
+    await expect(createGcashQrSignedUrl("gcash-root.png")).resolves.toContain("token=abc");
+    await expect(createGcashQrSignedUrl("qr/123-gcash.png")).resolves.toContain("token=abc");
+    await expect(
+      removeGcashQrImage({ settingsId: "settings-1", currentQrPath: "gcash-root.png" }),
+    ).resolves.toBeUndefined();
+    expect(mockRemove).toHaveBeenCalledWith(["gcash-root.png"]);
+  });
+
+  it("rejects path traversal and missing organizationId on upload", async () => {
+    expect(() =>
+      assertGcashQrPathAllowed(`${ORG_A}/../${ORG_B}/evil.png`, { organizationId: ORG_A, isLegacyOwner: false }, "read"),
+    ).toThrow(/Invalid GCash QR storage path/i);
+    expect(() => buildGcashQrStoragePath("qr.png", 1700000000000, "../evil")).toThrow(/Invalid organization/i);
+
+    mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === "current_organization_id") return { data: null, error: null };
+      if (fn === "get_access_status") return { data: { state: "no_organization" }, error: null };
+      if (fn === "has_role") return { data: true, error: null };
+      return { data: null, error: null };
+    });
+
+    const file = new File(["qr-bytes"], "qr.png", { type: "image/png" });
+    await expect(uploadGcashQrImage({ file, settingsId: "settings-1" })).rejects.toThrow(/Unable to determine your organization/i);
+  });
+
+  it("clears system_settings.gcash_qr_path and removes org-scoped QR object on removeGcashQrImage", async () => {
+    await removeGcashQrImage({
+      settingsId: "settings-1",
+      currentQrPath: `${ORG_A}/test.png`,
+    });
+    expect(mockUpdate).toHaveBeenCalledWith({ gcash_qr_path: "" });
+    expect(mockRemove).toHaveBeenCalledWith([`${ORG_A}/test.png`]);
+  });
+
+  it("validates GCash settings schema and org-scoped/legacy storage paths", () => {
+    const orgPath = buildGcashQrStoragePath("ABL GCash QR.jpg", 1700000000000, ORG_A);
+    expect(orgPath).toBe(`${ORG_A}/1700000000000-abl-gcash-qr.jpg`);
+
+    const legacyPath = buildGcashQrStoragePath("ABL GCash QR.jpg", 1700000000000);
+    expect(legacyPath).toBe("qr/1700000000000-abl-gcash-qr.jpg");
 
     const ok = gcashSettingsSchema.safeParse({
       gcash_enabled: true,
       gcash_account_name: "ABL Boarding House",
       gcash_mobile_number: "0917 123 4567",
-      gcash_qr_path: path,
+      gcash_qr_path: orgPath,
     });
     expect(ok.success).toBe(true);
 

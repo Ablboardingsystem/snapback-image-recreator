@@ -2,13 +2,19 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockFrom, mockCreateSignedUrl } = vi.hoisted(() => ({
+const { mockFrom, mockCreateSignedUrl, mockGetSession, mockRpc } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockCreateSignedUrl: vi.fn(),
+  mockGetSession: vi.fn(),
+  mockRpc: vi.fn(),
 }));
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
+    auth: {
+      getSession: mockGetSession,
+    },
+    rpc: mockRpc,
     from: mockFrom,
     storage: {
       from: vi.fn(() => ({
@@ -59,16 +65,25 @@ const baseStatement: BillingSummaryPrintData = {
   gcashEnabled: true,
   gcashAccountName: "ABL Boarding House",
   gcashMobileNumber: "0917 123 4567",
-  gcashQrPath: "qr/test.png",
+  gcashQrPath: "org-a/test.png",
 };
 
 describe("Phase 5B: Printable Billing Summary & Official Receipt", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetSession.mockResolvedValue({
+      data: { session: { user: { id: "owner-1" } } },
+      error: null,
+    });
+    mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === "current_organization_id") return { data: "org-a", error: null };
+      if (fn === "get_access_status") return { data: { state: "trial_active" }, error: null };
+      return { data: null, error: null };
+    });
     mockCreateSignedUrl.mockResolvedValue({
       data: {
         signedUrl:
-          "https://example.supabase.co/storage/v1/object/sign/payment-qr-codes/qr/test.png?token=signed",
+          "https://example.supabase.co/storage/v1/object/sign/payment-qr-codes/org-a/test.png?token=signed",
       },
       error: null,
     });
@@ -93,7 +108,9 @@ describe("Phase 5B: Printable Billing Summary & Official Receipt", () => {
     await waitFor(() => {
       expect(screen.getByText("Scan to Pay via GCash")).toBeInTheDocument();
     });
-    expect(mockCreateSignedUrl).toHaveBeenCalledWith("qr/test.png", 3600);
+    await waitFor(() => {
+      expect(mockCreateSignedUrl).toHaveBeenCalledWith("org-a/test.png", 3600);
+    });
   });
 
   it("hides Scan to Pay via GCash for fully paid bills and handles legacy bills without applied_rates", () => {

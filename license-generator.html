@@ -332,6 +332,30 @@
       }
     }
 
+    function clearSessionAndShowLogin(message) {
+      state.token = "";
+      state.email = "";
+      sessionStorage.removeItem("abl_lic_token");
+      sessionStorage.removeItem("abl_lic_email");
+      $("app").classList.add("hidden");
+      $("admin-email-badge").classList.add("hidden");
+      $("btn-logout").classList.add("hidden");
+      $("login-card").classList.remove("hidden");
+      if (message) {
+        showNotice("login-notice", message, "err");
+      } else {
+        hideNotice("login-notice");
+      }
+    }
+
+    function showDashboardUi(email) {
+      $("login-card").classList.add("hidden");
+      $("app").classList.remove("hidden");
+      $("admin-email-badge").textContent = email;
+      $("admin-email-badge").classList.remove("hidden");
+      $("btn-logout").classList.remove("hidden");
+    }
+
     async function callAdmin(payload) {
       const res = await fetch(`${state.url.replace(/\/+$/, "")}/functions/v1/license-admin`, {
         method: "POST",
@@ -343,7 +367,23 @@
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (res.status === 401) {
+        clearSessionAndShowLogin("Your session has expired. Please sign in again.");
+        const err = new Error(data.error || "Your session has expired. Please sign in again.");
+        err.status = 401;
+        throw err;
+      }
+      if (res.status === 403) {
+        clearSessionAndShowLogin("Access denied: ABL platform administrator access is required.");
+        const err = new Error(data.error || "Access denied: ABL platform administrator access is required.");
+        err.status = 403;
+        throw err;
+      }
+      if (!res.ok) {
+        const err = new Error(data.error || `Request failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
       return data;
     }
 
@@ -369,7 +409,7 @@
             <td><code>${escapeHtml(l.license_key_hint)}</code></td>
             <td>${fmtDate(l.issued_at)}<br><span class="sub">Exp: ${expiry}</span></td>
             <td><span class="badge ${badgeClass}">${escapeHtml(l.status)}</span>${l.revoked_reason ? `<br><span class="sub">${escapeHtml(l.revoked_reason)}</span>` : ""}</td>
-            <td>${l.status !== "revoked" ? `<button class="btn btn-danger btn-sm" onclick="revokeLicense('${l.id}')">Revoke</button>` : "—"}</td>
+            <td>${l.status !== "revoked" ? `<button class="btn btn-danger btn-sm btn-revoke" type="button" data-license-id="${escapeHtml(l.id)}">Revoke</button>` : "—"}</td>
           </tr>`;
         }).join("");
       }
@@ -398,6 +438,13 @@
       $("ct-inst").value = s.support_instructions || "";
     }
 
+    $("license-tbody").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-license-id]");
+      if (!btn) return;
+      const id = btn.getAttribute("data-license-id");
+      if (id) void window.revokeLicense(id);
+    });
+
     window.revokeLicense = async function (id) {
       const reason = prompt("Enter reason for revoking this license:");
       if (reason === null) return;
@@ -406,7 +453,9 @@
         showNotice("global-notice", "License revoked successfully.", "ok");
         await loadDashboard();
       } catch (err) {
-        showNotice("global-notice", err.message, "err");
+        if (err.status !== 401 && err.status !== 403) {
+          showNotice("global-notice", err.message, "err");
+        }
       }
     };
 
@@ -443,15 +492,14 @@
         localStorage.setItem("abl_lic_anon", anon);
         sessionStorage.setItem("abl_lic_token", data.access_token);
         sessionStorage.setItem("abl_lic_email", email);
-        $("login-card").classList.add("hidden");
-        $("app").classList.remove("hidden");
-        $("admin-email-badge").textContent = email;
-        $("admin-email-badge").classList.remove("hidden");
-        $("btn-logout").classList.remove("hidden");
+        // Verify platform-admin authorization BEFORE revealing the dashboard.
         await loadDashboard();
+        showDashboardUi(email);
         await loadContactSettings();
       } catch (err) {
-        showNotice("login-notice", err.message, "err");
+        if (err.status !== 401 && err.status !== 403) {
+          showNotice("login-notice", err.message, "err");
+        }
       } finally {
         $("btn-login").disabled = false;
       }
@@ -523,12 +571,17 @@
     $("search-input").addEventListener("input", () => loadDashboard().catch(() => {}));
 
     if (state.token && state.url && state.anon) {
-      $("login-card").classList.add("hidden");
-      $("app").classList.remove("hidden");
-      $("admin-email-badge").textContent = state.email;
-      $("admin-email-badge").classList.remove("hidden");
-      $("btn-logout").classList.remove("hidden");
-      loadDashboard().then(loadContactSettings).catch((err) => showNotice("global-notice", err.message, "err"));
+      // Keep login screen hidden only after authorization succeeds.
+      loadDashboard()
+        .then(() => {
+          showDashboardUi(state.email);
+          return loadContactSettings();
+        })
+        .catch((err) => {
+          if (err.status !== 401 && err.status !== 403) {
+            showNotice("login-notice", err.message, "err");
+          }
+        });
     }
   </script>
 </body>

@@ -29,6 +29,13 @@
       "when": 1797832200000,
       "tag": "0003_partial_unique_active_bills",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798608195762,
+      "tag": "0004_restrict_payment_qr_reads_to_owner",
+      "breakpoints": true
     }
   ]
 }

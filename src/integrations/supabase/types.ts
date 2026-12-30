@@ -106,16 +106,26 @@ export type Database = {
       billing_records: {
         Row: {
           amount_paid: number
+          applied_rates: NonNullable<Json>
           assignment_id: string | null
           balance: number | null
           bill_number: string
           billing_period: string
+          coverage_month: string
           created_at: string
           due_date: string | null
           electricity_amount: number
+          garbage_disposal_amount: number
+          heads_count: number
           id: string
+          kwh_used: number | null
+          meter_end: number | null
+          meter_start: number | null
+          month_number: number | null
           notes: string
           other_amount: number
+          period_end: string | null
+          period_start: string | null
           previous_balance: number
           rent_amount: number
           renter_id: string
@@ -128,16 +138,26 @@ export type Database = {
         ComputedFields: never
         Insert: {
           amount_paid?: number
+          applied_rates?: NonNullable<Json>
           assignment_id?: string | null
           balance?: never
           bill_number: string
           billing_period: string
+          coverage_month?: string
           created_at?: string
           due_date?: string | null
           electricity_amount?: number
+          garbage_disposal_amount?: number
+          heads_count?: number
           id?: string
+          kwh_used?: number | null
+          meter_end?: number | null
+          meter_start?: number | null
+          month_number?: number | null
           notes?: string
           other_amount?: number
+          period_end?: string | null
+          period_start?: string | null
           previous_balance?: number
           rent_amount?: number
           renter_id: string
@@ -149,16 +169,26 @@ export type Database = {
         }
         Update: {
           amount_paid?: number
+          applied_rates?: NonNullable<Json>
           assignment_id?: string | null
           balance?: never
           bill_number?: string
           billing_period?: string
+          coverage_month?: string
           created_at?: string
           due_date?: string | null
           electricity_amount?: number
+          garbage_disposal_amount?: number
+          heads_count?: number
           id?: string
+          kwh_used?: number | null
+          meter_end?: number | null
+          meter_start?: number | null
+          month_number?: number | null
           notes?: string
           other_amount?: number
+          period_end?: string | null
+          period_start?: string | null
           previous_balance?: number
           rent_amount?: number
           renter_id?: string
@@ -414,6 +444,49 @@ export type Database = {
           },
         ]
       }
+      pricing_adjustments: {
+        Row: {
+          amount: number
+          coverage_month: string
+          created_at: string
+          created_by: string | null
+          effectivity_date: string
+          id: string
+          notes: string
+          pricing_type: string
+          status: string
+          unit: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          coverage_month?: string
+          created_at?: string
+          created_by?: string | null
+          effectivity_date: string
+          id?: string
+          notes?: string
+          pricing_type: string
+          status?: string
+          unit?: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          coverage_month?: string
+          created_at?: string
+          created_by?: string | null
+          effectivity_date?: string
+          id?: string
+          notes?: string
+          pricing_type?: string
+          status?: string
+          unit?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           created_at: string
@@ -558,6 +631,8 @@ export type Database = {
       }
       room_assignments: {
         Row: {
+          advance_payment_amount: number
+          advance_payment_date: string | null
           created_at: string
           deposit_amount: number
           end_date: string | null
@@ -566,12 +641,16 @@ export type Database = {
           notes: string
           renter_id: string
           room_id: string
+          security_deposit_date: string | null
           start_date: string
+          starting_meter_kwh: number
           status: string
           updated_at: string
         }
         ComputedFields: never
         Insert: {
+          advance_payment_amount?: number
+          advance_payment_date?: string | null
           created_at?: string
           deposit_amount?: number
           end_date?: string | null
@@ -580,11 +659,15 @@ export type Database = {
           notes?: string
           renter_id: string
           room_id: string
+          security_deposit_date?: string | null
           start_date?: string
+          starting_meter_kwh?: number
           status?: string
           updated_at?: string
         }
         Update: {
+          advance_payment_amount?: number
+          advance_payment_date?: string | null
           created_at?: string
           deposit_amount?: number
           end_date?: string | null
@@ -593,7 +676,9 @@ export type Database = {
           notes?: string
           renter_id?: string
           room_id?: string
+          security_deposit_date?: string | null
           start_date?: string
+          starting_meter_kwh?: number
           status?: string
           updated_at?: string
         }
@@ -607,6 +692,91 @@ export type Database = {
           },
           {
             foreignKeyName: "room_assignments_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      room_fund_transactions: {
+        Row: {
+          amount: number
+          assignment_id: string
+          billing_record_id: string | null
+          created_at: string
+          created_by: string | null
+          fund_type: string
+          id: string
+          notes: string
+          payment_id: string | null
+          renter_id: string
+          room_id: string
+          transaction_date: string
+          transaction_type: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          assignment_id: string
+          billing_record_id?: string | null
+          created_at?: string
+          created_by?: string | null
+          fund_type: string
+          id?: string
+          notes?: string
+          payment_id?: string | null
+          renter_id: string
+          room_id: string
+          transaction_date: string
+          transaction_type: string
+        }
+        Update: {
+          amount?: number
+          assignment_id?: string
+          billing_record_id?: string | null
+          created_at?: string
+          created_by?: string | null
+          fund_type?: string
+          id?: string
+          notes?: string
+          payment_id?: string | null
+          renter_id?: string
+          room_id?: string
+          transaction_date?: string
+          transaction_type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "room_fund_transactions_assignment_id_fkey"
+            columns: ["assignment_id"]
+            isOneToOne: false
+            referencedRelation: "room_assignments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_fund_transactions_billing_record_id_fkey"
+            columns: ["billing_record_id"]
+            isOneToOne: false
+            referencedRelation: "billing_records"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_fund_transactions_payment_id_fkey"
+            columns: ["payment_id"]
+            isOneToOne: false
+            referencedRelation: "payments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_fund_transactions_renter_id_fkey"
+            columns: ["renter_id"]
+            isOneToOne: false
+            referencedRelation: "renters"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_fund_transactions_room_id_fkey"
             columns: ["room_id"]
             isOneToOne: false
             referencedRelation: "rooms"
@@ -658,6 +828,10 @@ export type Database = {
           created_at: string
           currency: string
           electricity_rate: number
+          gcash_account_name: string
+          gcash_enabled: boolean
+          gcash_mobile_number: string
+          gcash_qr_path: string
           id: string
           owner_email: string
           owner_mobile: string
@@ -676,6 +850,10 @@ export type Database = {
           created_at?: string
           currency?: string
           electricity_rate?: number
+          gcash_account_name?: string
+          gcash_enabled?: boolean
+          gcash_mobile_number?: string
+          gcash_qr_path?: string
           id?: string
           owner_email?: string
           owner_mobile?: string
@@ -693,6 +871,10 @@ export type Database = {
           created_at?: string
           currency?: string
           electricity_rate?: number
+          gcash_account_name?: string
+          gcash_enabled?: boolean
+          gcash_mobile_number?: string
+          gcash_qr_path?: string
           id?: string
           owner_email?: string
           owner_mobile?: string

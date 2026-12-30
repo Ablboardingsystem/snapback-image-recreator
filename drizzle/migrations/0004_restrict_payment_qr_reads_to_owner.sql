@@ -1,0 +1,1 @@
+DROP POLICY IF EXISTS "Authenticated reads payment QR codes" ON storage.objects;
